@@ -118,27 +118,33 @@ Todo lo de esta sección sale de los datos del juego (`Game.big`, `GameHD10.big`
 
 ---
 
-## 5. Estado del hook (`SafehouseHook` v4.1)
+## 5. Estado del hook (`SafehouseHook` v4.3)
 
-**La puerta de North Point funciona.** Probado en juego libre: en el rellano, `E` (o `Y`/Triángulo) teletransporta dentro; junto a la puerta por dentro, saca al rellano. El piso tiene geometría y colisión y se puede recorrer.
+**Las puertas de cuatro interiores de North Point funcionan en los dos sentidos** (probado en juego libre con la tecla `E`, 12/11/2026): piso franco, Dojo, cocina del Golden Koi y Club Bam Bam. Los puntos están en `g_portals` (`dinput8.cpp`); el comando `goto <nombre> [in|out]` coloca al jugador en cada uno.
+
+Cambios de la v4.3:
+* La tecla `E` (y `Y` del mando) solo cuenta con la ventana del juego en primer plano. Antes `GetAsyncKeyState` captaba una "e" escrita en otra ventana y abría la puerta sola (la "pulsación fantasma" del Dojo).
+* Mando virtual para pruebas: el juego comprueba si hay mando una sola vez al arrancar (`XInputGetCapabilities`). Sin mando conectado, el comando `pad` no llegaba nunca. Con el fichero vacío `beta\safehouse_virtualpad` el hook anuncia un mando 0 desde el arranque y `pad A`/`pad B` cierran el RANK UP, la tienda y el menú (`pad DOWN` + `pad A` = "Return to world").
+* Montaje de `beta\TWDistricts.bix` (sección 7) e informe de cierres `[crash]` en el log, con la cadena real de llamadas y los nombres de los recursos implicados.
 
 Por qué fallaban las versiones anteriores:
 1. v1-v3 corrían en un hilo de Windows y escribían la matriz de transformación; la física devolvía al personaje a su sitio. La v4 se ejecuta en el hilo de simulación y envía el mismo `TeleportEvent` que usa el motor.
 2. Las pruebas del 11/11 que daban "interior sin cargar" se hicieron con el diálogo **RANK UP STATUS** abierto (aparece justo al cargar la partida). Con un diálogo a pantalla completa el streamer se queda con una cámara fija a $Z = 330$ y no sigue al jugador: el teletransporte se aplica, pero la sección destino no se carga. No es un fallo del hook.
 
-Herramientas de depuración (ver cabecera de `dinput8.cpp`): teclas `F7`/`F8`/`F9` y el fichero `beta\safehouse_cmd.txt` con los comandos `tp`, `tpraw`, `probe`, `pos`, `secs`, `qload` y `pad`. `pad A` permite cerrar por script los diálogos que solo aceptan mando (ni teclado ni ratón sirven en el RANK UP).
+Herramientas de depuración (ver cabecera de `dinput8.cpp`): teclas `F7`/`F8`/`F9` y el fichero `beta\safehouse_cmd.txt` con los comandos `tp`, `tpraw`, `goto`, `scan`, `probe`, `pos`, `secs`, `qload` y `pad`.
 
-Receta de prueba automática: arrancar servidor y juego, esperar ~45 s, escribir `pad A 200` en `safehouse_cmd.txt`, luego `tp 881.30 -101.90 26.27` y `secs`.
+Receta de prueba automática: crear `beta\safehouse_virtualpad`, arrancar servidor y juego, esperar a la línea `[pos]` del log y unos 20 s más, poner el juego en primer plano y enviar `pad A 200`, `pad B 200`, `pad DOWN 150`, `pad A 150` (2,5 s entre cada uno). `secs` debe mostrar el POV a la altura del jugador (no a $Z = 330$). Borrar el fichero al terminar: con mando virtual el juego muestra los iconos de mando.
 
 ---
 
 ## 6. Pendiente
 
-1. **Aviso en pantalla** en la puerta ("Pulsa E"). Ahora solo hay un pitido y una línea en el log.
+1. **Aviso en pantalla** en las puertas ("Pulsa E"). Ahora solo hay un pitido y una línea en el log.
 2. **Interacciones dentro del piso** (cama, armario, nevera...). En la v3 eran casi todas marcadores que solo escribían en el log; no hay nada funcional. Punto de partida: las 15 capas de objetos de `NP_SafeHouseXXX.perm.bin` (chunk `0xE7F23AEE`), que traen los objetos originales de Sleeping Dogs con sus posiciones reales.
-3. **Otros interiores de North Point** (Dojo, Bam Bam, restaurante...): existen como secciones; falta localizar sus puertas y comprobar si alguna sección exterior los declara visibles (para el piso franco ninguna celda exterior lo hace: por eso hace falta el teletransporte).
+3. **Resto de interiores de North Point** (`NP_SweatShop`, `NP_Warehouse01`, `NP_ChopShop`...): existen como secciones; faltan sus puertas.
 4. **Punto de reaparición.** El cliente ignora `PlayerCheckpointLocation*` de `gameplaystate`: con `840.50, -320.20, 5.30` guardado en `state.json`, el jugador aparece en `(740.70, -577.66, 12.80)`. Además `840.5, -320.2` no es la puerta real. La "Opción A" (spawn directo en el interior vía `state.json`) queda descartada mientras no se encuentre qué decide el spawn.
 5. **Endpoints de Sleeping Dogs en `handlers.py`** (`game/dojo`, `game/fightclubs`, `game/karaoke`, `game/races`, `game/safehouses`): no están en la lista de endpoints del cliente ni aparecen en los logs del servidor; el juego no los llama.
+6. **Distritos de Sleeping Dogs:** ver 7.2.
 
 ---
 
@@ -163,3 +169,28 @@ Plan por hitos, cada uno decide si se sigue:
 4. **Jugabilidad:** minimapa, tráfico y peatones, y los sistemas de territorio de Triad Wars fuera de North Point.
 
 Centros de los pisos francos en Sleeping Dogs: `CT_SafeHouse_01` `(242, 904, 20)`, `AB_SafeHouse_02` `(-261, -768, 0)`, `KT_SafeHouse_01` `(-718, 781, 42)`.
+
+### 7.1. Resultado de la prueba de concepto (12/11/2026)
+
+**El piso franco de Central (`CT_SafeHouse_01`) carga en Triad Wars**: geometría, texturas, muebles, luces y colisión (el jugador camina por él). North Point y sus puertas siguen funcionando igual con la región nueva.
+
+Cómo se monta:
+* `tools/WorldTools/build_districts.py poc` genera `build/districts/TWDistricts.big/.bix` (~1 GB) con el `Region.perm.bin` de Sleeping Dogs, las 36 secciones que el piso necesita (HD y SD), las zonas `CT` y `CT_SH` y un `StateBlocks.perm.bin` fusionado. `build_districts.py all` empaqueta las 448 secciones (~6 GB, sin probar).
+* Para activarlo, enlazar o copiar los dos ficheros a `beta/` (`New-Item -ItemType HardLink ...`; si se reconstruye el archivo hay que rehacer el enlace). Sin ellos el hook no hace nada distinto.
+* El hook los monta en el primer fotograma con la función del propio motor (`TriadWars.exe+0x2377D0`). En ese momento `Game.bix` ya está montado y la región todavía no: el motor carga la región de Sleeping Dogs (710 secciones en lugar de 262). Cuando dos archivos tienen el mismo fichero, gana el montado después.
+
+Lo que hubo que convertir (`tools/WorldTools/sdconvert.py`), encontrado con el informe `[crash]` del hook:
+1. **`CollisionPackfile` (chunk `0xBD226A08`):** Triad Wars añadió un campo de 4 bytes en `+0x58` y el resto se desplaza (array en `+0x90` en vez de `+0x88`). Leído tal cual, el motor tomaba el tamaño como número de packfiles y caía en `+0xAC9B2`. Los packfiles de Havok son idénticos en ambos juegos (`hk_2013.2.0-r1`, mismas clases y firmas). Los ficheros convertidos se guardan sin comprimir; los cambios de tamaño son múltiplos de 128 bytes para no romper la alineación de los chunks siguientes.
+2. **StateBlocks que faltan:** 4 materiales de Central usan StateBlocks que Triad Wars no tiene (`ScrollU_*_TextureAnim`, `Signs-SB_*_SpecularLook`, `Hanging_F*_WindSettings`). El parámetro queda nulo y el render cae en `+0xB2D510` (`[r9+0x80]`). El archivo lleva `Data\Global\StateBlocks.perm.bin` = el de Triad Wars + los 36 que solo tiene Sleeping Dogs (mismo formato).
+
+Comparación por tipo (mismas secciones de North Point en ambos juegos): Model, Texture, Buffer, Material, BonePalette, Light, Parkour, Imposter y Reflection tienen la misma disposición; las diferencias son de contenido. Cambian de tamaño en todos los casos **SceneLayer (`0xE7F23AEE`, 48-56 bytes más en Sleeping Dogs)** y quizá **SceneryGroup (`0x7480E00B`, campo `+0xA8`)**; ninguno ha dado problemas en el piso de Central, pero son los siguientes candidatos.
+
+Uids de tipo que usan las referencias de los materiales (parámetros de `0x38` bytes desde `+0x80`; recurso en `+0x28`, tipo en `+0x30`): StateBlock `0x4D04C7F2`, iTexture `0x8B43FABF`, iShader `0x8B5561A1`, AlphaState `0x12C800F2`, RasterState `0x3BC715E0`.
+
+### 7.2. Pendiente en los distritos
+
+1. **Exteriores sin suelo.** Con el jugador en una calle de Central las celdas cargan en calidad completa, pero cae por debajo del mapa. Sospecha principal: el terreno (`Data\World\<w>\terrain\terrainnode_*`), que en Triad Wars solo cubre North Point; también comprobar si la colisión de las calles va en las celdas o en otro fichero.
+2. **Texturas sin resolver:** 327 de las 1411 que referencian los materiales del lote `poc` no están ni en sus secciones ni en sus zonas. Probablemente están en paquetes de texturas globales o de otras zonas de Sleeping Dogs. No cierran el juego, pero esos objetos se verán sin textura.
+3. **Secciones fuera del archivo.** La región de Sleeping Dogs declara 448 secciones nuevas; con `poc` solo van 36. Falta ver qué hace el motor al acercarse a una que no tiene ficheros (o empaquetar con `all`).
+4. **Minimapa, tráfico, peatones y misiones** fuera de North Point (hito 4).
+5. **Entrada al piso de Central:** puerta con teletransporte en `g_portals`, como en North Point, cuando los exteriores sean transitables.

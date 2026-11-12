@@ -78,12 +78,12 @@ En Sleeping Dogs, las casas son el refugio y centro de operaciones del jugador e
 | Piso Franco | Distrito | Características Únicas | Interior Engine | Coordenadas Puerta Ext. |
 | :--- | :--- | :--- | :--- | :--- |
 | **North Point** | North Point | Callejón junto al Night Market, estilo humilde | secciones `NP_SafeHouseHall` + `NP_SafeHouse` | `X: 880.1, Y: -101.9, Z: 26.27` (verificada) |
-| **Central** | Central | Apartamento moderno de lujo, vistas a rascacielos | no existe en esta build | - |
-| **Aberdeen** | Aberdeen | Casa barco flotante tradicional con muelle | no existe en esta build | - |
-| **Kennedy Town** | Kennedy Town | Ático ultralujoso con terraza y jacuzzi | no existe en esta build | - |
+| **Central** | Central | Apartamento moderno de lujo, vistas a rascacielos | `CT_SafeHouse_01`, portada desde Sleeping Dogs (carga y se pisa) | centro `(242, 904, 20)`; puerta sin medir |
+| **Aberdeen** | Aberdeen | Casa barco flotante tradicional con muelle | `AB_SafeHouse_02`, solo en Sleeping Dogs (sin portar) | centro `(-261, -768, 0)` |
+| **Kennedy Town** | Kennedy Town | Ático ultralujoso con terraza y jacuzzi | `KT_SafeHouse_01`, solo en Sleeping Dogs (sin portar) | centro `(-718, 781, 42)` |
 
 > [!WARNING]
-> Comprobado el 12/11/2026 en el `SectionLayout` del mundo (`Game.big`): Triad Wars solo trae interiores de North Point. Los pisos de Central, Aberdeen y Kennedy Town no tienen sección ni ficheros; los nombres `Interior_Safehouse*` del ejecutable son otra tabla (28 entradas `Interior_*` en la función `0x1400D1EA0`), no secciones de streaming. Las coordenadas que figuraban para ellos eran estimaciones.
+> Comprobado el 12/11/2026 en el `SectionLayout` del mundo (`Game.big`): Triad Wars solo trae interiores de North Point. Los pisos de Central, Aberdeen y Kennedy Town no tienen sección ni ficheros; los nombres `Interior_Safehouse*` del ejecutable son otra tabla (28 entradas `Interior_*` en la función `0x1400D1EA0`), no secciones de streaming. Las coordenadas que figuraban para ellos eran estimaciones. Sí están en los datos de Sleeping Dogs y se pueden portar: ver `PROJECT_CONTINUITY.md` §7.
 
 #### Funcionalidades previstas en cada piso (objetivo, no implementadas):
 1. **Cama:** Permite dormir, adelantar el ciclo de día/noche y restablecer la salud al 100%.
@@ -194,9 +194,9 @@ Criterio: **FUNCIONA** = comprobado dentro del juego. **SIN VERIFICAR** = solo e
 
 | Componente | Estado | Qué hay realmente |
 | :--- | :---: | :--- |
-| **Piso franco de North Point** | **FUNCIONA (entrada/salida)** | Puerta con `E` / `Y` vía `dinput8.dll` v4.1, interior con geometría y colisión. Sin aviso en pantalla y sin interacciones de muebles. |
-| **Pisos de Central, Aberdeen y Kennedy Town** | **NO VIABLE con estos datos** | Sus interiores no existen en la build 1.6.0.0. |
-| **Dojo, Bam Bam, restaurante y demás interiores de North Point** | **PENDIENTE** | Existen como secciones del mundo (`NP_Dojo`, `NP_BamBamClub`, `NP_Restaurant`...); faltan puertas y pruebas. |
+| **Piso franco de North Point** | **FUNCIONA (entrada/salida)** | Puerta con `E` / `Y` vía `dinput8.dll` v4.3, interior con geometría y colisión. Sin aviso en pantalla y sin interacciones de muebles. |
+| **Pisos de Central, Aberdeen y Kennedy Town** | **EN CURSO** | No vienen en la build 1.6.0.0; se portan desde Sleeping Dogs con `tools/WorldTools/build_districts.py` (archivo extra que monta el hook). El de Central ya carga y se pisa (llegando por teletransporte); los exteriores de esos distritos aún no tienen suelo. Ver `PROJECT_CONTINUITY.md` §7. |
+| **Dojo, Bam Bam y cocina del Golden Koi** | **FUNCIONA (entrada/salida)** | Puertas con `E` / `Y` en los dos sentidos (hook v4.2+). Los demás interiores de North Point (`NP_SweatShop`, `NP_Warehouse01`, `NP_ChopShop`...) siguen sin puerta. |
 | **Dojo (Sifu), clubes de pelea, karaoke, carreras, apuestas** | **SIN VERIFICAR** | Endpoints `game/dojo`, `game/fightclubs`, `game/karaoke`, `game/races` que el cliente no llama. |
 | **Coleccionables, minimapa, buffs, árboles de habilidades, trajes DLC** | **SIN VERIFICAR** | Banderas en `gameplaystate` (`Enable*Indicators`, `*Stage=5`, `*Buff_Activated`...). |
 | **Redadas, encuentros callejeros, escenas del crimen** | **Parcial** | Lo propio de Triad Wars (`worldencounter/list`, `openworldcrimescene`, `operation/list`, `errands`) sí lo pide el cliente; el contenido de Sleeping Dogs añadido encima está sin verificar. |
