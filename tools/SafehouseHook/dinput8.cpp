@@ -1,8 +1,9 @@
-// SafehouseHook v4.3 - dinput8.dll proxy for Triad Wars 1.6.0.0 (CL 541920, x64)
+// SafehouseHook v4.4 - dinput8.dll proxy for Triad Wars 1.6.0.0 (CL 541920, x64)
 //
 // Opens the doors of the Sleeping Dogs interiors that ship in Triad Wars (North
-// Point safehouse, dojo, Golden Koi kitchen, Club Bam Bam): press [E] (or pad
-// Y/Triangle) at a door to step through it, in either direction. See g_portals.
+// Point safehouse, dojo, Golden Koi kitchen, Club Bam Bam) and, with the ported
+// districts mounted, of the Central and Kennedy Town safehouses: press [E] (or
+// pad Y/Triangle) at a door to step through it, in either direction. See g_portals.
 //
 // How it works (all addresses are RVAs in TriadWars.exe, verified by disassembly):
 //   * 0x7A0570  per-frame function of the main (simulation) thread. It takes the
@@ -51,7 +52,8 @@
 //        tp X Y Z [YAW]     teleport (snaps to ground when there is ground);
 //                           YAW = facing in degrees (0 = +X, 90 = +Y)
 //        tpraw X Y Z [YAW]  teleport without ground snap
-//        goto NAME [in|out] stand at a door spot (safehouse dojo restaurant bambam)
+//        goto NAME [in|out] stand at a door spot (safehouse dojo restaurant bambam
+//                      central kennedy)
 //        scan X0 Y0 X1 Y1 Z STEP  ground height grid (finds floors near Z)
 //        probe X Y Z   log the ground height under a point
 //        pos           log the current position
@@ -516,13 +518,25 @@ struct Portal
     const char* label;     // shown in the log
     float ox, oy, oz;      // standing spot outside the door
     float ix, iy, iz;      // standing spot inside
+    bool  districts;       // Sleeping Dogs district: only active with TWDistricts.bix mounted
+    bool  fixedYaw;        // use yawIn/yawOut instead of facing along outside -> inside
+    float yawIn, yawOut;   // degrees (0 = +X, 90 = +Y) after entering / leaving
 };
+
+static bool g_districts = false;   // set when beta\TWDistricts.bix is mounted
 
 static const Portal g_portals[] = {
     { "safehouse",  "North Point safehouse", 881.30f, -101.90f, 26.27f,   878.90f, -101.90f, 26.27f },
     { "dojo",       "North Point dojo",      888.80f, -475.50f, 14.50f,   893.50f, -475.50f, 14.30f },
     { "restaurant", "Golden Koi kitchen",    898.40f, -222.80f, 20.00f,   901.20f, -223.00f, 20.00f },
     { "bambam",     "Club Bam Bam",          877.00f,   76.00f, 24.20f,   882.00f,   77.00f, 24.10f },
+    // Ported from Sleeping Dogs (tools/WorldTools/build_districts.py all), measured in game (v4.4).
+    // Central: sidewalk at the glass entrance of the apartment block <-> hallway behind door 1A
+    // (the block's hall, stairs and mezzanine exist, but whether the glass doors let the player
+    // through is untested). Kennedy Town: porch facing the garden gate <-> hall behind the
+    // double wooden door. Aberdeen's houseboat has an open doorway and needs none.
+    { "central",    "Central safehouse",     228.94f,  937.08f, 16.12f,   234.00f,  911.80f, 19.60f, true, true, -45.0f, 90.0f },
+    { "kennedy",    "Kennedy Town safehouse",-700.30f,  795.30f, 38.24f,  -703.20f,  792.60f, 38.27f, true },
 };
 static const int   PORTAL_COUNT = (int)(sizeof(g_portals) / sizeof(g_portals[0]));
 static const float TRIGGER_R    = 1.60f;     // metres around each standing spot
@@ -546,8 +560,8 @@ static float YawTowards(float fx, float fy, float tx, float ty)
 static bool UsePortal(int p, bool inside, const char* why)
 {
     const Portal& d = g_portals[p];
-    if (inside) return TeleportPlayer(d.ix, d.iy, d.iz, true, why, YawTowards(d.ox, d.oy, d.ix, d.iy));
-    else        return TeleportPlayer(d.ox, d.oy, d.oz, true, why, YawTowards(d.ix, d.iy, d.ox, d.oy));
+    if (inside) return TeleportPlayer(d.ix, d.iy, d.iz, true, why, d.fixedYaw ? d.yawIn : YawTowards(d.ox, d.oy, d.ix, d.iy));
+    else        return TeleportPlayer(d.ox, d.oy, d.oz, true, why, d.fixedYaw ? d.yawOut : YawTowards(d.ix, d.iy, d.ox, d.oy));
 }
 
 // Bounds of the safehouse apartment, used only to tag log lines.
@@ -577,6 +591,7 @@ static int ZoneAt(float px, float py, float pz)
     for (int i = 0; i < PORTAL_COUNT; ++i)
     {
         const Portal& d = g_portals[i];
+        if (d.districts && !g_districts) continue;
         float dx, dy, d2;
         if (fabsf(pz - d.oz) <= TRIGGER_DZ)
         {
@@ -812,6 +827,7 @@ static void MountExtraArchive()
     __try { ok = ((FnMountBigIndex)(g_base + RVA_MOUNT_BIG_INDEX))(EXTRA_ARCHIVE, false); }
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("[big] mount: exception 0x%08X", GetExceptionCode()); }
     Log("[big] mount %s -> %s", EXTRA_ARCHIVE, ok ? "ok" : "FAILED");
+    g_districts = ok;
     LogBigIndex(EXTRA_ARCHIVE);
 }
 
@@ -1076,7 +1092,7 @@ static void Init()
 {
     ResolveDllDir();
     Log("=================================================");
-    Log("[SafehouseHook v4.3] loaded");
+    Log("[SafehouseHook v4.4] loaded");
 
     g_base = (uintptr_t)GetModuleHandleA(NULL);
     if (!g_base) { Log("[init] ERROR: no module base."); return; }

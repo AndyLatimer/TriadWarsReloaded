@@ -118,7 +118,7 @@ Todo lo de esta sección sale de los datos del juego (`Game.big`, `GameHD10.big`
 
 ---
 
-## 5. Estado del hook (`SafehouseHook` v4.3)
+## 5. Estado del hook (`SafehouseHook` v4.4)
 
 **Las puertas de cuatro interiores de North Point funcionan en los dos sentidos** (probado en juego libre con la tecla `E`, 12/11/2026): piso franco, Dojo, cocina del Golden Koi y Club Bam Bam. Los puntos están en `g_portals` (`dinput8.cpp`); el comando `goto <nombre> [in|out]` coloca al jugador en cada uno.
 
@@ -198,7 +198,11 @@ Para las pruebas: el teclado sintético (`game.ps1`) no mueve al personaje (las 
 
 ### 7.3. Pendiente en los distritos
 
-1. **Entradas a los pisos de Central, Kennedy Town y Aberdeen:** medir las puertas y añadirlas a `g_portals`, como en North Point. Hoy solo se llega por teletransporte.
+1. **Entradas a los pisos (v4.4, probado con `E` en los dos sentidos):**
+   * **Central:** acera frente a la entrada acristalada del bloque `(228.94, 937.08, 16.12)` ↔ pasillo del piso detrás de la puerta 1A `(234.00, 911.80, 19.60)`, con orientación fija (entra mirando al salón y sale mirando a la calle). El bloque tiene vestíbulo, escalera y entreplanta con ascensor delante de la 1A, pero no he comprobado si las puertas de cristal dejan pasar; si lo hacen, la puerta podría moverse a la 1A (entre `233.38, 912.46` por dentro y `233.11, 913.72` por fuera).
+   * **Kennedy Town:** porche frente a la verja del jardín `(-700.30, 795.30, 38.24)` ↔ recibidor detrás de la puerta doble de madera `(-703.20, 792.60, 38.27)`.
+   * **Aberdeen:** la casa barco tiene un vano abierto con escalones (hacia `-264, -765`) y no parece necesitar puerta; falta confirmarlo entrando a pie.
+   * Estas puertas solo se activan si el hook ha montado `TWDistricts.bix`.
 2. **15 texturas de la zona `HK`** que solo tiene Sleeping Dogs. La zona global `HK` de Triad Wars tiene casi todas las que usan los distritos, pero no esas 15. Para añadirlas habría que fusionar también el blob de datos de textura de `HK.temp.bin` (chunk `0x5E73CDD7`). Los objetos afectados se verán sin textura.
 3. **`Cell_449` se queda en LOD "cargando"** (estado 1) aunque sus ficheros están en el archivo. No ha tenido efectos visibles; revisar si alguna celda más se queda así.
 4. **SceneLayer (`0xE7F23AEE`) y SceneryGroup (`0x7480E00B`)** cambian de tamaño entre motores y se cargan sin convertir. No han dado problemas, pero si aparecen objetos mal colocados o cierres al recorrer el mapa, son los primeros sospechosos.
