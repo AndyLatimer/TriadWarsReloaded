@@ -44,11 +44,9 @@ Este documento detalla el estado exacto del proyecto, las estructuras de memoria
    ```powershell
    python server/LocalServer/LocalServer/useroptions.py set Language Spanish
    ```
-5. **Compilación de `dinput8.dll`:**
+5. **Compilación de `dinput8.dll`:** (el juego debe estar cerrado: la DLL queda bloqueada mientras corre)
    ```cmd
-   call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-   cd /d X:\projects\TriadWars\tools\SafehouseHook
-   cl.exe /LD /O2 /MT dinput8.cpp user32.lib winmm.lib /link /DEF:dinput8.def /OUT:..\..\beta\dinput8.dll
+   X:\projects\TriadWars\tools\SafehouseHook\build.bat
    ```
 
 ---
@@ -92,57 +90,76 @@ Mediante desensamblado directo del ejecutable x64, se han localizado las estruct
 
 ---
 
-## 4. Coordenadas Verificadas de Pisos Francos e Interiores
+## 4. Piso Franco de North Point: datos verificados (12/11/2026)
 
-### 4.1. Apartamento de North Point (Sleeping Dogs)
-* **Rellano Exterior (frente a la puerta, planta alta):**
-  - $X = 880.85$, $Y = -101.90$, $Z = 26.25$.
-* **Punto de Llegada Interior (dentro del apartamento):**
-  - $X = 875.50$, $Y = -101.00$, $Z = 26.25$.
-* **Puerta de Salida Interior (hacia el rellano):**
-  - $X = 877.50$, $Y = -101.90$, $Z = 26.25$.
-* **Muebles e Instalaciones Interactivas Interiores:**
-  - **Nevera (Dragon Kick):** $X = 873.80, Y = -105.00, Z = 26.25$ (Radio 2.0 m).
-  - **Inodoro (Mear / Pee):** $X = 870.50, Y = -107.20, Z = 26.25$ (Radio 2.0 m).
-  - **Lavabo (Lavarse la cara / Curación 100%):** $X = 872.80, Y = -107.20, Z = 26.25$ (Radio 2.0 m).
-  - **Cama (Dormir / Curación 100% y ciclo horario):** $X = 867.50, Y = -101.00, Z = 26.25$ (Radio 2.5 m).
-  - **Armario (Wardrobe Shop / Cambio de ropa):** $X = 868.50, Y = -98.00, Z = 26.25$ (Radio 2.2 m).
+Todo lo de esta sección sale de los datos del juego (`Game.big`, `GameHD10.big`) o de mediciones en partida con el hook v4.1.
 
----
+### 4.1. Secciones del mundo
+* El `SectionLayout` del mundo (`Game.big`, chunk `0x3E50F7D5`) tiene 262 secciones: 245 celdas exteriores y 17 interiores (flags `0x0006`), **todos de North Point**:
+  `NP_SafeHouseHall` (#247), `NP_SafeHouse` (#254), `NP_Dojo` (#257), `NP_BamBamClub` (#260), `NP_Restaurant` (#255), `NP_SweatShop` (#249), `NP_Warehouse01` (#261), `NP_ChopShop` (#258), `NP_PendrewHQ_01` (#250), `NP_SmugglersDen01` (#256), `HK_SmugglersDen02` (#246), `NP_NightMarket_01..04`, `NP_FreeRun_02`, `NP_RoofTopChase_01`.
+* **No existen** secciones para los pisos francos de Central, Aberdeen ni Kennedy Town: esos interiores no están en esta build.
+* Los ficheros de cada sección están en `Data\World\Game\Section\<HD|SD>\<nombre>\<nombre>{STD,LOD,XXX}.perm.bin`. `NP_SafeHouse` está completo: modelos, texturas, colisión (`NP_SafeHouse_MergeMopp`), navmesh y 15 capas de objetos (`NPSH_Item*`, `NPSH_Bags2`...).
+* `NP_SafeHouseHall` y `NP_SafeHouse` se declaran visibles la una desde la otra, y el BSP sitúa el rellano en la primera y el piso en la segunda. Al pisar cualquiera de las dos, el motor carga ambas en ~0,4 s sin forzar nada.
 
-## 5. Análisis del Problema Pendiente con la Entrada al Apartamento
+### 4.2. Coordenadas
+* **Puerta:** plano en $X = 880.1$, $Y = -101.90$, $Z = 26.27$.
+* **Rellano (fuera):** $X = 881.30$, $Y = -101.90$, suelo en $Z = 26.30$.
+* **Dentro, junto a la puerta:** $X = 878.90$, $Y = -101.90$, suelo en $Z = 26.32$.
+* **Extensión del piso:** $X$ 870..880, $Y$ -103..-86, $Z = 26.3$.
+* Las coordenadas de muebles que figuraban aquí (nevera, inodoro, lavabo, cama, armario) eran estimaciones sin verificar y varias caían fuera del piso ($Y < -103$); se han retirado.
 
-A pesar de haber localizado las funciones de teletransporte y compilado la DLL proxy, la entrada al interactuar en la puerta sigue sin responder con fiabilidad según las pruebas del usuario. Las razones técnicas identificadas son:
-
-1. **Contexto de Ejecución del Hilo:**
-   - La DLL ejecuta la monitorización en un hilo secundario de Windows (`MonitorThread`).
-   - Las funciones internas del motor como `TSActor::TeleportToTransform` y `QueueEvent` esperan ejecutarse sincrónicamente en el hilo principal del motor (hilo de render / simulación física). Invocar eventos de Havok desde un hilo asíncrono puede provocar que el despachador descarte el evento o falle silenciosamente.
-2. **Ausencia de Interfaz Gráfica / HUD OSD:**
-   - Al no existir un prompt visual en pantalla (*"Pulsa E para interactuar"*), el usuario no sabe si el juego está registrando su posición exacta o si está fuera del cilindro de activación.
-3. **Controlador de Personaje de Havok:**
-   - El componente de física de Havok mantiene una cápsula de colisión rígida. Modificar únicamente la matriz visual sin congelar o sincronizar la cápsula física en el paso de simulación puede resultar en que el motor mantenga al personaje en el exterior.
+### 4.3. Direcciones de streaming en `TriadWars.exe`
+* `UFG::SectionLayout*`: `g_base + 0x24A41A8` (nº de secciones en `+0x58`; entradas de `0x30` bytes: flags `+4`, índice vis `+6`, nombre `+0x10`).
+* Tabla de estado por sección: `*(g_base + 0x24A4138)`, `0xB8` bytes por sección; byte `+0` = estado LOD, `+1` = estado STD (0 descargada, 1 cargando, 2 cargada).
+* Punto de vista del streamer: `*(g_base + 0x24A4178)`, posición en `+0x0C`.
+* `QueueSectionLoad(u32 seccion, int lod)`: RVA `0x2415C0` (lod 1 = LOD, 2 = STD).
+* `GetFilenameForSectionIndex`: RVA `0x23F370`. BSP del mundo: `*(g_base + 0x24A4140)`.
+* Función por fotograma del hilo de simulación (donde se engancha el hook): RVA `0x7A0570`.
 
 ---
 
-## 6. Vías Recomendadas para Continuar
+## 5. Estado del hook (`SafehouseHook` v4.1)
 
-Para la persona o agente que retome este trabajo, se aconseja seguir una de las siguientes soluciones probadas:
+**La puerta de North Point funciona.** Probado en juego libre: en el rellano, `E` (o `Y`/Triángulo) teletransporta dentro; junto a la puerta por dentro, saca al rellano. El piso tiene geometría y colisión y se puede recorrer.
 
-### Opción A (La más directa y 100% funcional): Spawn Directo en el Interior
-En lugar de depender de la interacción de la puerta en el mundo exterior, reaparecer al personaje directamente dentro del apartamento al cargar la partida:
-1. En `server/LocalServer/LocalServer/state.json`:
-   - Modificar las coordenadas de checkpoint en `gameplaystate`:
-     ```
-     PlayerCheckpointLocationX=875.50;PlayerCheckpointLocationY=-101.00;PlayerCheckpointLocationZ=26.25;
-     PlayerLastStableLocationX=875.50;PlayerLastStableLocationY=-101.00;PlayerLastStableLocationZ=26.25;
-     ```
-2. Configurar la opción en `tools/safehouse_manager.py` para que al seleccionar "North Point Interior" asigne esas coordenadas exactas. El jugador arrancará directamente dentro del piso con todos los muebles listos.
+Por qué fallaban las versiones anteriores:
+1. v1-v3 corrían en un hilo de Windows y escribían la matriz de transformación; la física devolvía al personaje a su sitio. La v4 se ejecuta en el hilo de simulación y envía el mismo `TeleportEvent` que usa el motor.
+2. Las pruebas del 11/11 que daban "interior sin cargar" se hicieron con el diálogo **RANK UP STATUS** abierto (aparece justo al cargar la partida). Con un diálogo a pantalla completa el streamer se queda con una cámara fija a $Z = 330$ y no sigue al jugador: el teletransporte se aplica, pero la sección destino no se carga. No es un fallo del hook.
 
-### Opción B: Hook Síncrono en el Bucle Principal
-En lugar de un hilo en segundo plano:
-1. Interceptar una función que se ejecute una vez por fotograma en el hilo principal (por ejemplo, el final de `SimObject::Update` o `IDXGISwapChain::Present`).
-2. Comprobar la tecla e invocar `TSActor::TeleportToTransform` dentro del hilo principal donde Havok procesa los eventos de forma segura.
+Herramientas de depuración (ver cabecera de `dinput8.cpp`): teclas `F7`/`F8`/`F9` y el fichero `beta\safehouse_cmd.txt` con los comandos `tp`, `tpraw`, `probe`, `pos`, `secs`, `qload` y `pad`. `pad A` permite cerrar por script los diálogos que solo aceptan mando (ni teclado ni ratón sirven en el RANK UP).
 
-### Opción C: Prompt Visual con DirectX / ImGui
-1. Crear un hook a `IDXGISwapChain::Present` (DirectX 11) para dibujar un indicador en pantalla (*"Puerta de North Point - Pulsa [E] o [Y]"*).
-2. De esta forma se confirma visualmente que el volumen de proximidad está activo.
+Receta de prueba automática: arrancar servidor y juego, esperar ~45 s, escribir `pad A 200` en `safehouse_cmd.txt`, luego `tp 881.30 -101.90 26.27` y `secs`.
+
+---
+
+## 6. Pendiente
+
+1. **Aviso en pantalla** en la puerta ("Pulsa E"). Ahora solo hay un pitido y una línea en el log.
+2. **Interacciones dentro del piso** (cama, armario, nevera...). En la v3 eran casi todas marcadores que solo escribían en el log; no hay nada funcional. Punto de partida: las 15 capas de objetos de `NP_SafeHouseXXX.perm.bin` (chunk `0xE7F23AEE`), que traen los objetos originales de Sleeping Dogs con sus posiciones reales.
+3. **Otros interiores de North Point** (Dojo, Bam Bam, restaurante...): existen como secciones; falta localizar sus puertas y comprobar si alguna sección exterior los declara visibles (para el piso franco ninguna celda exterior lo hace: por eso hace falta el teletransporte).
+4. **Punto de reaparición.** El cliente ignora `PlayerCheckpointLocation*` de `gameplaystate`: con `840.50, -320.20, 5.30` guardado en `state.json`, el jugador aparece en `(740.70, -577.66, 12.80)`. Además `840.5, -320.2` no es la puerta real. La "Opción A" (spawn directo en el interior vía `state.json`) queda descartada mientras no se encuentre qué decide el spawn.
+5. **Endpoints de Sleeping Dogs en `handlers.py`** (`game/dojo`, `game/fightclubs`, `game/karaoke`, `game/races`, `game/safehouses`): no están en la lista de endpoints del cliente ni aparecen en los logs del servidor; el juego no los llama.
+
+---
+
+## 7. Resto de distritos (Central, Aberdeen, Kennedy Town): estudio de viabilidad (12/11/2026)
+
+Comparación del mundo de Triad Wars (`beta/`) con el de Sleeping Dogs DE (`sleeping-dogs/`), hecha con `tools/WorldTools/world.py <carpeta del juego>`:
+
+| | Triad Wars 1.6.0.0 | Sleeping Dogs DE |
+| :--- | :--- | :--- |
+| Secciones del mundo | 262 (244 celdas + 17 interiores + `HK`) | 710 (587 celdas + interiores + capas alternativas) |
+| Extensión del BSP (X) | -184 .. 2418 | -2030 .. 2418 |
+| Capas del `SectionLayout` | `Base` | `Base`, `Night`, `Festival`, `NewYear`, `Ghost`... |
+
+* **Triad Wars solo trae North Point.** Sus 262 secciones son un subconjunto exacto de las de Sleeping Dogs (mismos nombres); faltan 448: todos los exteriores e interiores de Central, Aberdeen y Kennedy Town. No es que estén desactivados: los ficheros no están en los `.big`.
+* **Los formatos coinciden a nivel de contenedor.** Misma ruta (`Data\World\Game\Section\<HD|SD>\<nombre>\<nombre>{STD,LOD,XXX}.perm.bin`), mismos tipos de chunk en las secciones comunes y en las que solo tiene Sleeping Dogs (`CT_SafeHouse_01`, `AB_SafeHouse_02`, `KT_SafeHouse_01`...), mismo `Region.perm.bin` (`Data\World\Game\Region.perm.bin`: BSP + `SectionLayout` + `RoadNetwork`). La red de carreteras de Triad Wars ya cubre toda la isla (2,67 MB frente a 2,70 MB).
+* **Sin comprobar:** compatibilidad binaria de cada tipo de chunk (39 clases cambiaron entre ambos motores, ver `COMPATIBILITY_SLEEPING_DOGS.md`), recursos compartidos de los que dependen esas secciones (zonas, props, texturas globales), y cómo descubre el motor los `.big` numerados.
+
+Plan por hitos, cada uno decide si se sigue:
+1. **Carga de ficheros sueltos.** Añadir al hook una redirección de ficheros (equivalente a `tools/FileRedirector`, que es para Sleeping Dogs) o generar `.big`/`.bix` nuevos. El `.bix` es una lista de entradas de 24 bytes ordenada por hash de ruta; nº de entradas en `+0x70`.
+2. **Prueba de concepto:** sustituir `Region.perm.bin` por el de Sleeping Dogs y cargar una sola sección nueva (p. ej. `CT_SafeHouse_01`, centro `(242, 904, 20)`) teletransportándose a ella. Si el motor la carga y se puede pisar, el resto es volumen.
+3. **Volcado masivo** de las 448 secciones (HD y SD) y de sus dependencias desde `sleeping-dogs/*.big`.
+4. **Jugabilidad:** minimapa, tráfico y peatones, y los sistemas de territorio de Triad Wars fuera de North Point.
+
+Centros de los pisos francos en Sleeping Dogs: `CT_SafeHouse_01` `(242, 904, 20)`, `AB_SafeHouse_02` `(-261, -768, 0)`, `KT_SafeHouse_01` `(-718, 781, 42)`.

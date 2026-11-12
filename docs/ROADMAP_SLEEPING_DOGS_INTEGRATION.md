@@ -77,12 +77,15 @@ En Sleeping Dogs, las casas son el refugio y centro de operaciones del jugador e
 
 | Piso Franco | Distrito | Características Únicas | Interior Engine | Coordenadas Puerta Ext. |
 | :--- | :--- | :--- | :--- | :--- |
-| **North Point** | North Point | Callejón junto al Night Market, estilo humilde | `Interior_SafehouseNP` | `X: 840.5, Y: -320.2, Z: 5.3` |
-| **Central** | Central | Apartamento moderno de lujo, vistas a rascacielos | `Interior_SafehouseCT` | `X: -360.4, Y: -120.7, Z: 18.2` |
-| **Aberdeen** | Aberdeen | Casa barco flotante tradicional con muelle | `Interior_SafehouseAB` | `X: -650.1, Y: -780.4, Z: 4.8` |
-| **Kennedy Town** | Kennedy Town | Ático ultralujoso con terraza y jacuzzi | `Interior_SafehouseKT` | `X: -1150.3, Y: -120.5, Z: 25.1` |
+| **North Point** | North Point | Callejón junto al Night Market, estilo humilde | secciones `NP_SafeHouseHall` + `NP_SafeHouse` | `X: 880.1, Y: -101.9, Z: 26.27` (verificada) |
+| **Central** | Central | Apartamento moderno de lujo, vistas a rascacielos | no existe en esta build | - |
+| **Aberdeen** | Aberdeen | Casa barco flotante tradicional con muelle | no existe en esta build | - |
+| **Kennedy Town** | Kennedy Town | Ático ultralujoso con terraza y jacuzzi | no existe en esta build | - |
 
-#### Funcionalidades activas en cada piso:
+> [!WARNING]
+> Comprobado el 12/11/2026 en el `SectionLayout` del mundo (`Game.big`): Triad Wars solo trae interiores de North Point. Los pisos de Central, Aberdeen y Kennedy Town no tienen sección ni ficheros; los nombres `Interior_Safehouse*` del ejecutable son otra tabla (28 entradas `Interior_*` en la función `0x1400D1EA0`), no secciones de streaming. Las coordenadas que figuraban para ellos eran estimaciones.
+
+#### Funcionalidades previstas en cada piso (objetivo, no implementadas):
 1. **Cama:** Permite dormir, adelantar el ciclo de día/noche y restablecer la salud al 100%.
 2. **Armario (*Wardrobe*):** Acceso inmediato a todas las prendas, trajes de negocios, ropa de calle y atuendos con perks comprados o desbloqueados.
 3. **Frigorífico:** Bebida energética *Dragon Kick* que aumenta el daño de los golpes cuerpo a cuerpo en un 50% de forma temporal.
@@ -160,7 +163,7 @@ El combate cuerpo a cuerpo es el pilar central del universo de Sleeping Dogs.
 ```mermaid
 flowchart LR
     Fase1["Fase 1 (ACTUAL):\nPiso Franco de North Point\n(Desbloqueo, garaje, interior)"]
-    Fase2["Fase 2:\nLos 3 Pisos Restantes\n(Central, Aberdeen, Kennedy Town)"]
+    Fase2["Fase 2:\nOtros interiores de North Point\n(Dojo, Bam Bam, restaurante)"]
     Fase3["Fase 3:\nDojo y Clubes de Pelea\n(Sifu, Jade Statues, Combos)"]
     Fase4["Fase 4:\nAltares y Cajas Fuertes\n(50 Shrines, 100 Lockboxes)"]
     Fase5["Fase 5:\nMinijuegos y Actividades\n(Karaoke, Carreras, Gallos)"]
@@ -172,44 +175,29 @@ flowchart LR
 
 ## 5. Fase 1: Implementación del Piso Franco de North Point
 
-### Especificaciones de North Point:
-- **Identificador de Interior:** `Interior_SafehouseNP`
-- **Coordenadas de la Entrada Exterior:**
-  - `X: 840.50`
-  - `Y: -320.20`
-  - `Z: 5.30`
-- **Coordenadas del Garaje / Valet:**
-  - `X: 835.00`
-  - `Y: -328.00`
-  - `Z: 5.00`
-- **Coordenadas del Interior del Piso:**
-  - `X: 843.00`
-  - `Y: -314.50`
-  - `Z: 5.50`
-- **Banderas de Servidor a Activar en `state.json`:**
-  - `SafehouseUnlocked = 1`
-  - `UndercoverSafehouse = 1`
-  - `Collectible_Safehouse: { "SafehouseNP": true, "SafehouseCT": true, "SafehouseAB": true, "SafehouseKT": true }`
-  - `DoorStateLocked: { "Door_SafehouseNP": false, "Door_SafehouseCT": false, ... }`
-- **Punto de Reaparición (*Spawn Point / Restore Location*):**
-  - Configurado en `PlayerCheckpointLocationX/Y/Z` y `PlayerLastStableLocationX/Y/Z` con selector en tiempo real desde el Launcher (`safehouse_manager.py spawn <np|ct|ab|kt>`).
+### Especificaciones de North Point (verificadas en partida):
+- **Secciones del mundo:** `NP_SafeHouseHall` (#247, rellano) y `NP_SafeHouse` (#254, piso). El motor carga ambas al pisar cualquiera de las dos.
+- **Puerta:** plano en `X: 880.1`, `Y: -101.90`, `Z: 26.27`.
+- **Rellano (fuera):** `X: 881.30`, `Y: -101.90`, `Z: 26.30`.
+- **Interior junto a la puerta:** `X: 878.90`, `Y: -101.90`, `Z: 26.32`.
+- **Extensión del piso:** `X` 870..880, `Y` -103..-86.
+- **Entrada/salida:** teletransporte nativo desde `dinput8.dll` (`tools/SafehouseHook`), tecla `E` o botón `Y`/Triángulo. Ninguna celda exterior declara visible el piso, así que no se puede entrar andando sin el hook.
+- **Banderas de `gameplaystate`** (`SafehouseUnlocked`, `Door_SafehouseNP`, `PlayerCheckpointLocation*`...): el servidor las envía, pero no hay evidencia de que el cliente las use; en concreto ignora el punto de reaparición.
+
+Detalle técnico y pendientes en [PROJECT_CONTINUITY.md](PROJECT_CONTINUITY.md), secciones 4 a 6.
 
 ---
 
-## 7. Resumen de Implementación Completada
+## 7. Estado real (revisado el 12/11/2026)
 
-| Componente | Estado | Integración en Triad Wars |
+Criterio: **FUNCIONA** = comprobado dentro del juego. **SIN VERIFICAR** = solo existen banderas en `gameplaystate` y/o endpoints en `handlers.py` que el cliente no llama (no figuran en su lista de endpoints ni en los logs del servidor); nadie ha comprobado efecto alguno en partida.
+
+| Componente | Estado | Qué hay realmente |
 | :--- | :---: | :--- |
-| **4 Pisos Francos** | **EN CALIBRACIÓN** | North Point, Central, Aberdeen y Kennedy Town con streaming 3D de interiores, garajes exteriores y spawn inicial. El hook de puerta física (`dinput8.dll`) está en calibración de volumen de activación (hotkeys de ayuda: `F7` entrar, `F8` salir, `F9` inspector). |
-| **Dojo de Artes Marciales (Sifu)** | **COMPLETO** | Interior del Dojo activo, 11 estatuas de Jade registradas, árbol de combate Kung Fu al nivel 5 y 12 movimientos cuerpo a cuerpo desbloqueados. |
-| **4 Clubes de Pelea de Distrito** | **COMPLETO** | North Point, Central, Aberdeen y Kennedy Town con torneos de 6 rondas y recompensas de Face/HK$. |
-| **Coleccionables y Minimapa** | **COMPLETO** | Indicadores de mapa activos con iconos y texto: 50 Santuarios de Salud (+100% vida), Cajas Fuertes, Estatuas de Jade, Cámaras de Vigilancia Policial y Rampas de Salto Acrobático. |
-| **Minijuegos Urbanos** | **COMPLETO** | 2 Clubs de Karaoke (Bam Bam y K-Bar) con 7 canciones clásicas de los 80s, 7 Carreras Callejeras por toda la isla y 2 Casas de Apuestas (Póker/Lucha de Gallos). |
-| **Servicios y Buffs Activos** | **COMPLETO** | Masajes de doble reputación Face (`MassageParlourBuff_Activated=1`), comida callejera con daño extra (`StrikingBuff_Activated=1`) y regeneración pasiva de salud (`HealthRegen_Activated=1`). |
-| **28 Trajes Legendarios DLC** | **COMPLETO** | Hitman Agent 47, Deus Ex Sarif, Bruce Lee chándal amarillo, Rey Mono Sun Wukong, SWAT táctico, Rico Rodriguez Just Cause, Maestro Shaolin, Wing Chun y Muay Thai integrados al armario del jugador. |
-| **Árboles de Habilidades Cop & Triad** | **COMPLETO** | Cop Driving 5, Cop Shooting 5, Triad Defensive 5, Triad Offensive 5, Gunplay Mastery 5 y Embiste de Vehículos activado. |
-| **20 Redadas de Droga (Drug Busts)** | **COMPLETO** | Las 20 escenas de crimen y narcotráfico distribuidas en North Point, Central, Aberdeen, Kennedy Town y Victoria Peak con cámaras espía y bandas rivales. |
-| **Encuentros Callejeros Dinámicos** | **COMPLETO** | 3 tipos de eventos en vivo: Emboscadas armadas en callejones, persecución a pie de ladrones en mercados y rescate de rehenes en maleteros. |
-| **Interiores y Puntos de Interés** | **COMPLETO** | Golden Koi (Sra. Chu), Hospital General Central, Mansión de Victoria Peak, Club Bam Bam, Barco Casino Flotante de Aberdeen y Lonja de Pescado. |
-| **Vehículo de Garaje (Valet)** | **COMPLETO** | Selector de 7 vehículos iniciales destacados (Tuono Muscle Car, Drifter GT, Panzer GTS, 860 Sportec, Enterprise, 1100 NAR Superbike, Neo V) esperándote en la puerta. |
-| **Launcher GUI v2.1** | **COMPLETO** | Desplegable doble (Punto de Spawn / Landmark + Coche de Garaje) con 1 clic, botón de sincronización de Sleeping Dogs y binario nativo en `TriadWarsLauncher.exe`. |
+| **Piso franco de North Point** | **FUNCIONA (entrada/salida)** | Puerta con `E` / `Y` vía `dinput8.dll` v4.1, interior con geometría y colisión. Sin aviso en pantalla y sin interacciones de muebles. |
+| **Pisos de Central, Aberdeen y Kennedy Town** | **NO VIABLE con estos datos** | Sus interiores no existen en la build 1.6.0.0. |
+| **Dojo, Bam Bam, restaurante y demás interiores de North Point** | **PENDIENTE** | Existen como secciones del mundo (`NP_Dojo`, `NP_BamBamClub`, `NP_Restaurant`...); faltan puertas y pruebas. |
+| **Dojo (Sifu), clubes de pelea, karaoke, carreras, apuestas** | **SIN VERIFICAR** | Endpoints `game/dojo`, `game/fightclubs`, `game/karaoke`, `game/races` que el cliente no llama. |
+| **Coleccionables, minimapa, buffs, árboles de habilidades, trajes DLC** | **SIN VERIFICAR** | Banderas en `gameplaystate` (`Enable*Indicators`, `*Stage=5`, `*Buff_Activated`...). |
+| **Redadas, encuentros callejeros, escenas del crimen** | **Parcial** | Lo propio de Triad Wars (`worldencounter/list`, `openworldcrimescene`, `operation/list`, `errands`) sí lo pide el cliente; el contenido de Sleeping Dogs añadido encima está sin verificar. |
+| **Vehículo de garaje (Valet) y selector de spawn del Launcher** | **SIN VERIFICAR** | El cliente ignora `PlayerCheckpointLocation*`: aparece siempre en `(740.70, -577.66, 12.80)`. |

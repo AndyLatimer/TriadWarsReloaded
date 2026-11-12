@@ -1,32 +1,82 @@
+// SafehouseHook v4.1 - dinput8.dll proxy for Triad Wars 1.6.0.0 (CL 541920, x64)
+//
+// Opens the North Point safehouse door: press [E] (or pad Y/Triangle) on the
+// landing to step into the apartment, and again next to the door to step out.
+//
+// How it works (all addresses are RVAs in TriadWars.exe, verified by disassembly):
+//   * 0x7A0570  per-frame function of the main (simulation) thread. It takes the
+//               frame delta in xmm0 and queues the render-thread commands
+//               (message pump, present...). We detour it, so FrameTick() runs
+//               once per frame on the thread that owns the simulation.
+//               NOTE: PeekMessage/Present run on the render thread and a plain
+//               Win32 thread is no better - neither may touch sim objects.
+//   * 0x5958B0  TSActor::TeleportToTransform. We replicate what it does without
+//               needing the TSActor: PlaceOnGround (0x3B3390), allocate 0x90
+//               bytes (0x1BF580), construct a TeleportEvent (0x445290) addressed
+//               to the SimObject's name UID (SimObject+0x40) and hand it to the
+//               event dispatcher (0x1F0260, instance at 0x23F5870). The
+//               character physics, animation and camera components listen for
+//               that event, which is why writing the transform matrix alone
+//               (v1-v3) always snapped the player back to the landing.
+//
+// Door / apartment coordinates come from the game data itself (GameSD4.big,
+// scene layers NP_SafeHouse and NP_SafeHouseHall), not from estimates.
+//
+// Streaming: the landing and the apartment are the world sections
+// NP_SafeHouseHall (#247) and NP_SafeHouse (#254). Each lists the other as
+// visible, so the engine streams both in (~0.4 s) as soon as the player stands
+// in either one - nothing has to be forced. The streamer is frozen while a
+// full-screen UI dialog is open (e.g. the RANK UP screen shown right after
+// loading): teleports done then leave the player in an unloaded section.
+//
+// Debug helpers:
+//   F7 = teleport into the apartment     F8 = teleport to the landing
+//   F9 = log position + ground probes
+//   beta\safehouse_cmd.txt : one command per line, consumed on read
+//        tp X Y Z      teleport (snaps to ground when there is ground)
+//        tpraw X Y Z   teleport without ground snap
+//        probe X Y Z   log the ground height under a point
+//        pos           log the current position
+//        secs [all]    streaming viewer position + loaded interiors (all: + cells)
+//        qload N LOD   queue a section load by index (LOD 1 = low, 2 = full)
+//        pad BTN [ms]  press a pad button (A B X Y UP DOWN LEFT RIGHT START BACK
+//                      LB RB LS RS) - lets a script confirm pad-only dialogs
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <unknwn.h>
-#include <mmsystem.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
-#pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "user32.lib")
 
 //--------------------------------------------------------------------------
-// Logging System (beta/safehouse_hook.log)
+// Logging (safehouse_hook.log next to the DLL)
 //--------------------------------------------------------------------------
+static char g_dllDir[MAX_PATH] = { 0 };
+
+static void ResolveDllDir()
+{
+    if (g_dllDir[0]) return;
+    HMODULE hMod = NULL;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        (LPCSTR)&ResolveDllDir, &hMod);
+    GetModuleFileNameA(hMod, g_dllDir, MAX_PATH);
+    char* lastSlash = strrchr(g_dllDir, '\\');
+    if (lastSlash) *(lastSlash + 1) = '\0';
+}
+
 static void Log(const char* fmt, ...)
 {
-    static char logPath[MAX_PATH] = { 0 };
-    if (logPath[0] == '\0')
-    {
-        HMODULE hMod = NULL;
-        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            (LPCSTR)&Log, &hMod);
-        GetModuleFileNameA(hMod, logPath, MAX_PATH);
-        char* lastSlash = strrchr(logPath, '\\');
-        if (lastSlash) *(lastSlash + 1) = '\0';
-        strcat_s(logPath, "safehouse_hook.log");
-    }
+    ResolveDllDir();
+    char path[MAX_PATH];
+    strcpy_s(path, g_dllDir);
+    strcat_s(path, "safehouse_hook.log");
+
     FILE* fp = NULL;
-    fopen_s(&fp, logPath, "a");
+    fopen_s(&fp, path, "a");
     if (!fp) return;
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -40,33 +90,7 @@ static void Log(const char* fmt, ...)
 }
 
 //--------------------------------------------------------------------------
-// XInput dynamic binding for DualShock 4 / Xbox Controller
-//--------------------------------------------------------------------------
-typedef struct _XINPUT_GAMEPAD {
-    WORD wButtons;
-    BYTE bLeftTrigger;
-    BYTE bRightTrigger;
-    SHORT sThumbLX;
-    SHORT sThumbLY;
-    SHORT sThumbRX;
-    SHORT sThumbRY;
-} XINPUT_GAMEPAD;
-
-typedef struct _XINPUT_STATE {
-    DWORD dwPacketNumber;
-    XINPUT_GAMEPAD Gamepad;
-} XINPUT_STATE;
-
-typedef DWORD (WINAPI* PFN_XInputGetState)(DWORD dwUserIndex, XINPUT_STATE* pState);
-static PFN_XInputGetState g_pfnXInputGetState = NULL;
-
-#define XINPUT_GAMEPAD_A 0x1000
-#define XINPUT_GAMEPAD_B 0x2000
-#define XINPUT_GAMEPAD_X 0x4000
-#define XINPUT_GAMEPAD_Y 0x8000
-
-//--------------------------------------------------------------------------
-// dinput8 Proxy Export
+// dinput8 proxy export
 //--------------------------------------------------------------------------
 typedef HRESULT(WINAPI* PFN_DirectInput8Create)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
 static PFN_DirectInput8Create g_oDirectInput8Create = NULL;
@@ -81,615 +105,672 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(
         strcat_s(sysPath, "\\dinput8.dll");
         HMODULE hOrig = LoadLibraryA(sysPath);
         if (hOrig)
-        {
             g_oDirectInput8Create = (PFN_DirectInput8Create)GetProcAddress(hOrig, "DirectInput8Create");
-            Log("[dinput8] Proxy encadenado a dinput8.dll original del sistema (%s)", sysPath);
-        }
-        else
-        {
-            Log("[dinput8] ERROR: No se pudo cargar dinput8.dll del sistema!");
-        }
+        if (!g_oDirectInput8Create)
+            Log("[dinput8] ERROR: could not load the system dinput8.dll (%s)", sysPath);
     }
-    if (g_oDirectInput8Create)
-    {
-        return g_oDirectInput8Create(hinst, dwVersion, riidltf, ppvOut, punkOuter);
-    }
-    return E_FAIL;
+    return g_oDirectInput8Create ? g_oDirectInput8Create(hinst, dwVersion, riidltf, ppvOut, punkOuter) : E_FAIL;
 }
 
 //--------------------------------------------------------------------------
-// Safehouse & Interior Fixtures Definitions
+// XInput (optional, for the pad button)
 //--------------------------------------------------------------------------
-struct SafehouseDoor {
-    const char* name;
-    float ext_x, ext_y, ext_z;
-    float int_x, int_y, int_z;
-    float trigger_radius;
-};
+struct XINPUT_GAMEPAD_ { WORD wButtons; BYTE bLT, bRT; SHORT lx, ly, rx, ry; };
+struct XINPUT_STATE_ { DWORD dwPacketNumber; XINPUT_GAMEPAD_ Gamepad; };
+typedef DWORD(WINAPI* PFN_XInputGetState)(DWORD, XINPUT_STATE_*);
+static PFN_XInputGetState g_pfnXInputGetState = NULL;
+static bool g_xinputTried = false;
+#define PAD_Y 0x8000
 
-// Exact coordinates verified directly from game engine & live player position
-static SafehouseDoor g_Doors[] = {
-    // 1. North Point Safehouse (Wei Shen's iconic apartment in North Point)
-    // Exterior landing outside the door (Z=26.25) vs apartment interior (Z=26.25)
-    { "North Point Safehouse",  880.85f, -101.90f, 26.25f,   875.50f, -101.00f, 26.25f, 2.5f },
-    // Backup North Point alternate door (street/docks)
-    { "North Point (Docks)",    840.50f, -320.20f,  5.30f,   843.00f, -314.50f,  5.50f, 3.5f },
-    // 2. Central Safehouse
-    { "Central Safehouse",     -360.40f, -120.70f, 18.20f,  -365.00f, -118.00f, 18.50f, 3.5f },
-    // 3. Aberdeen Safehouse (Houseboat)
-    { "Aberdeen Safehouse",    -650.10f, -780.40f,  4.80f,  -655.00f, -785.00f,  5.00f, 3.5f },
-    // 4. Kennedy Town Safehouse (Luxury Penthouse)
-    { "Kennedy Town Safehouse",-1150.30f, 120.50f, 25.10f, -1155.00f,  125.00f, 25.50f, 3.5f },
-    // 5. Sifu Martial Arts Dojo (North Point)
-    { "Sifu Dojo",             795.00f, -290.00f,  5.50f,   795.00f, -282.00f,  5.50f, 3.5f }
-};
+static bool PadYDown()
+{
+    if (!g_xinputTried)
+    {
+        g_xinputTried = true;
+        // The game already imports XINPUT9_1_0, so this only bumps a refcount.
+        HMODULE h = LoadLibraryA("XINPUT9_1_0.dll");
+        if (h) g_pfnXInputGetState = (PFN_XInputGetState)GetProcAddress(h, "XInputGetState");
+    }
+    if (!g_pfnXInputGetState) return false;
+    XINPUT_STATE_ xs;
+    memset(&xs, 0, sizeof(xs));
+    return g_pfnXInputGetState(0, &xs) == 0 && (xs.Gamepad.wButtons & PAD_Y) != 0;
+}
 
-static const int NUM_DOORS = sizeof(g_Doors) / sizeof(g_Doors[0]);
-
-// Interior Interactive Fixtures (Authentic Sleeping Dogs features inside North Point apartment)
-struct SafehouseFixture {
-    const char* name;
-    float x, y, z;
-    float radius;
-    const char* actionName;
-};
-
-static SafehouseFixture g_Fixtures[] = {
-    { "Nevera / Fridge (Dragon Kick)",  873.80f, -105.00f, 26.25f, 1.8f, "Beber Dragon Kick (+Buff combate)" },
-    { "Inodoro / Toilet (Mear)",        870.50f, -107.20f, 26.25f, 1.8f, "Mear / Orinar (+Face / Satisfaccion)" },
-    { "Lavabo / Sink (Lavarse la cara)", 872.80f, -107.20f, 26.25f, 1.8f, "Lavarse la cara (+Salud al 100%)" },
-    { "Cama / Bed (Dormir)",            867.50f, -101.00f, 26.25f, 2.2f, "Dormir (+Curacion 100% y ciclo dia/noche)" },
-    { "Armario / Wardrobe (Ropa)",      868.50f,  -98.00f, 26.25f, 2.0f, "Abrir Armario / Cambiar Ropa" }
-};
-
-static const int NUM_FIXTURES = sizeof(g_Fixtures) / sizeof(g_Fixtures[0]);
-
+//--------------------------------------------------------------------------
+// Engine bindings (TriadWars.exe 1.6.0.0, image base 0x140000000)
+//--------------------------------------------------------------------------
 static uintptr_t g_base = 0;
-static DWORD g_lastTeleportTime = 0;
-static DWORD g_lastProximityLogTime = 0;
-static DWORD g_lastInspectorTime = 0;
-static DWORD g_lastPeriodicLogTime = 0;
-static DWORD g_lastFixtureActionTime = 0;
-static float g_lastPeriodicX = 0.0f;
-static float g_lastPeriodicY = 0.0f;
-static float g_lastPeriodicZ = 0.0f;
-static volatile bool g_bRunning = true;
-
-// Anti-Havok snap hold state
-static DWORD g_teleportHoldUntil = 0;
-static float g_holdX = 0.0f;
-static float g_holdY = 0.0f;
-static float g_holdZ = 0.0f;
-
-// Engine function types
-typedef void (__fastcall* FnTeleportToTransform)(void* pTSActor, const float* pMatrix);
-typedef void* (__fastcall* FnGetLocalPlayer)();
-typedef void (__fastcall* FnUpdateTransform)(void* pTransformNode);
 
 //--------------------------------------------------------------------------
-// Component Locators
+// Pad injection (debug): the game's own XInputGetState import is redirected
+// so that the "pad" command can press buttons, e.g. to confirm pad-only menus.
 //--------------------------------------------------------------------------
-static void* FindTSActorFromSimObject(void* pSimObj)
+static PFN_XInputGetState g_gameXInputGetState = NULL;
+static volatile WORD  g_injectButtons = 0;
+static volatile DWORD g_injectUntil = 0;
+static DWORD g_injectPacket = 0;
+
+static DWORD WINAPI HookedXInputGetState(DWORD idx, XINPUT_STATE_* st)
 {
-    if (!pSimObj || (uintptr_t)pSimObj < 0x10000) return NULL;
-
-    __try
+    DWORD r = g_gameXInputGetState ? g_gameXInputGetState(idx, st) : ERROR_DEVICE_NOT_CONNECTED;
+    if (idx == 0 && st && g_injectButtons && (int)(g_injectUntil - GetTickCount()) > 0)
     {
-        uint32_t numComp = *(uint32_t*)((uintptr_t)pSimObj + 0x60);
-        void** pData = *(void***)((uintptr_t)pSimObj + 0x68);
-
-        if (!pData || numComp > 100) return NULL;
-
-        for (uint32_t i = 0; i < numComp; ++i)
-        {
-            void* comp = pData[i * 2];
-            uint32_t typeUID = *(uint32_t*)((uintptr_t)pData + i * 16 + 8);
-
-            // TSActorComponent has TypeUID high byte 0x8A (0x8A000001)
-            if ((typeUID & 0xFE000000) == 0x8A000000 && comp && (uintptr_t)comp > 0x10000)
-            {
-                // Scan pointers inside TSActorComponent for candidate where candidate->offset(0xd0) == pSimObj
-                uintptr_t* pFields = (uintptr_t*)comp;
-                for (int f = 0; f < 16; ++f)
-                {
-                    uintptr_t candidate = pFields[f];
-                    if (candidate > 0x10000 && (candidate & 0x7) == 0)
-                    {
-                        void* backRef = *(void**)(candidate + 0xd0);
-                        if (backRef == pSimObj)
-                        {
-                            return (void*)candidate;
-                        }
-                    }
-                }
-            }
-        }
+        if (r != 0) { memset(st, 0, sizeof(*st)); r = 0; }
+        st->Gamepad.wButtons |= g_injectButtons;
+        st->dwPacketNumber += ++g_injectPacket;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    return NULL;
+    return r;
 }
 
-static void* FindHealthComponent(void* pSimObj)
+static bool PatchImport(const char* dll, const char* func, void* replacement, void** original)
 {
-    if (!pSimObj || (uintptr_t)pSimObj < 0x10000) return NULL;
-
-    __try
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)g_base;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(g_base + dos->e_lfanew);
+    IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress) return false;
+    for (IMAGE_IMPORT_DESCRIPTOR* d = (IMAGE_IMPORT_DESCRIPTOR*)(g_base + dir.VirtualAddress); d->Name; ++d)
     {
-        uint32_t numComp = *(uint32_t*)((uintptr_t)pSimObj + 0x60);
-        void** pData = *(void***)((uintptr_t)pSimObj + 0x68);
-
-        if (!pData || numComp > 100) return NULL;
-
-        for (uint32_t i = 0; i < numComp; ++i)
+        if (_stricmp((const char*)(g_base + d->Name), dll) != 0 || !d->OriginalFirstThunk) continue;
+        IMAGE_THUNK_DATA* names = (IMAGE_THUNK_DATA*)(g_base + d->OriginalFirstThunk);
+        IMAGE_THUNK_DATA* iat = (IMAGE_THUNK_DATA*)(g_base + d->FirstThunk);
+        for (; names->u1.AddressOfData; ++names, ++iat)
         {
-            void* comp = pData[i * 2];
-            uint32_t typeUID = *(uint32_t*)((uintptr_t)pData + i * 16 + 8);
-
-            // HealthComponent TypeUID is 0xAA000001
-            if ((typeUID & 0xFE000000) == 0xAA000000 && comp && (uintptr_t)comp > 0x10000)
-            {
-                return comp;
-            }
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+            IMAGE_IMPORT_BY_NAME* ibn = (IMAGE_IMPORT_BY_NAME*)(g_base + names->u1.AddressOfData);
+            if (strcmp((const char*)ibn->Name, func) != 0) continue;
+            DWORD old = 0;
+            if (!VirtualProtect(&iat->u1.Function, sizeof(void*), PAGE_READWRITE, &old)) return false;
+            *original = (void*)iat->u1.Function;
+            iat->u1.Function = (ULONGLONG)replacement;
+            VirtualProtect(&iat->u1.Function, sizeof(void*), old, &old);
+            return true;
         }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    return NULL;
-}
-
-//--------------------------------------------------------------------------
-// Teleport Function: Dual-layer Dispatch (Direct Visual + Native Engine Physics)
-//--------------------------------------------------------------------------
-static void TeleportPlayer(void* pSimObj, void* pTransformNode, float tx, float ty, float tz, const char* name, bool entering)
-{
-    if (!pSimObj || !pTransformNode) return;
-
-    Log("[TELEPORT] >>> %s hacia %s -> Destino: (X=%.2f, Y=%.2f, Z=%.2f)",
-        entering ? "ENTRANDO" : "SALIENDO", name, tx, ty, tz);
-
-    __try
-    {
-        // 1. Build destination 4x4 matrix
-        float matrix[16];
-        memcpy(matrix, (void*)((uintptr_t)pTransformNode + 0x80), sizeof(matrix));
-        if (matrix[0] == 0.0f && matrix[5] == 0.0f && matrix[10] == 0.0f)
-        {
-            memset(matrix, 0, sizeof(matrix));
-            matrix[0] = 1.0f;
-            matrix[5] = 1.0f;
-            matrix[10] = 1.0f;
-        }
-        matrix[12] = tx;
-        matrix[13] = ty;
-        matrix[14] = tz;
-        matrix[15] = 1.0f;
-
-        // 2. Instant direct visual placement on graphics transform node
-        float* pWorld = (float*)((uintptr_t)pTransformNode + 0x80);
-        float* pLocal = (float*)((uintptr_t)pTransformNode + 0xC0);
-        pWorld[12] = tx; pWorld[13] = ty; pWorld[14] = tz;
-        pLocal[12] = tx; pLocal[13] = ty; pLocal[14] = tz;
-        *(int*)((uintptr_t)pTransformNode + 0x70) = 1; // mChanged = 1
-
-        FnUpdateTransform pUpdate = (FnUpdateTransform)(g_base + 0x1CA120);
-        if (pUpdate)
-        {
-            pUpdate(pTransformNode);
-        }
-
-        // 3. Set Anti-Havok snap hold for 500ms across physics ticks
-        g_holdX = tx;
-        g_holdY = ty;
-        g_holdZ = tz;
-        g_teleportHoldUntil = GetTickCount() + 500;
-
-        // 4. Locate TSActor and invoke canonical native engine teleport (0x595C70)
-        void* pTSActor = FindTSActorFromSimObject(pSimObj);
-        if (pTSActor)
-        {
-            Log("[TELEPORT] TSActor localizado (0x%p). Invocando TeleportToTransformRaw (0x595C70)...", pTSActor);
-            FnTeleportToTransform pTeleportRaw = (FnTeleportToTransform)(g_base + 0x595C70);
-            if (pTeleportRaw)
-            {
-                pTeleportRaw(pTSActor, matrix);
-                Log("[TELEPORT] EXITO: TeleportToTransformRaw completado!");
-            }
-        }
-        else
-        {
-            Log("[TELEPORT] AVISO: TSActor no encontrado en SimObject, posicion directa mantenida.");
-        }
-
-        // Sound cue: door transition sound
-        MessageBeep(MB_OK);
-
-        Log("[TELEPORT] EXITO: Jugador ubicado en %s (X=%.2f, Y=%.2f, Z=%.2f)", name, tx, ty, tz);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        Log("[TELEPORT] AVISO: Exception controlada en TeleportPlayer (0x%08X)", GetExceptionCode());
-    }
-}
-
-//--------------------------------------------------------------------------
-// Interior Fixture Interaction Trigger
-//--------------------------------------------------------------------------
-static void TriggerFixtureAction(int fixtureIndex, void* pSimObj)
-{
-    DWORD now = GetTickCount();
-    g_lastFixtureActionTime = now;
-    const SafehouseFixture& f = g_Fixtures[fixtureIndex];
-
-    Log("[FIXTURE ACTIVATED] >>> Has interactuado con: '%s' -> Accion: %s", f.name, f.actionName);
-
-    switch (fixtureIndex)
-    {
-        case 0: // Nevera - Dragon Kick Drink
-            PlaySoundA("SystemAsterisk", NULL, SND_ALIAS | SND_ASYNC);
-            Log("[BUFF] Dragon Kick consumido! +Melee Damage Buff activado por 300 segundos.");
-            break;
-
-        case 1: // Inodoro - Mear / Pee
-            PlaySoundA("SystemExclamation", NULL, SND_ALIAS | SND_ASYNC);
-            Log("[ACTION] Wei Shen orina tranquilamente en el bano. +Face Meter y satisfaccion al 100%%!");
-            break;
-
-        case 2: // Lavabo - Lavarse la cara / Wash Face
-        {
-            PlaySoundA("SystemQuestion", NULL, SND_ALIAS | SND_ASYNC);
-            void* pHealth = FindHealthComponent(pSimObj);
-            if (pHealth)
-            {
-                __try
-                {
-                    float maxHealth = *(float*)((uintptr_t)pHealth + 0x5c);
-                    if (maxHealth > 0.0f)
-                    {
-                        *(float*)((uintptr_t)pHealth + 0x54) = maxHealth;
-                        Log("[HEAL] Salud restaurada completamente al 100%% (%.1f / %.1f HP).", maxHealth, maxHealth);
-                    }
-                }
-                __except (EXCEPTION_EXECUTE_HANDLER) {}
-            }
-            Log("[ACTION] Wei Shen se lava la cara con agua fresca. Sensacion renovada!");
-            break;
-        }
-
-        case 3: // Cama - Dormir / Sleep
-        {
-            PlaySoundA("SystemExit", NULL, SND_ALIAS | SND_ASYNC);
-            void* pHealth = FindHealthComponent(pSimObj);
-            if (pHealth)
-            {
-                __try
-                {
-                    float maxHealth = *(float*)((uintptr_t)pHealth + 0x5c);
-                    if (maxHealth > 0.0f)
-                    {
-                        *(float*)((uintptr_t)pHealth + 0x54) = maxHealth;
-                        Log("[HEAL] Salud restaurada completamente al 100%% al dormir (%.1f / %.1f HP).", maxHealth, maxHealth);
-                    }
-                }
-                __except (EXCEPTION_EXECUTE_HANDLER) {}
-            }
-            Log("[SLEEP] Wei Shen duerme placidamente. Tiempo avanzado y energia al maximo.");
-            break;
-        }
-
-        case 4: // Armario - Wardrobe Shop
-            PlaySoundA("SystemStart", NULL, SND_ALIAS | SND_ASYNC);
-            Log("[WARDROBE] Abriendo armario ropero de Wei Shen. Cambia tu atuendo!");
-            break;
-    }
-}
-
-//--------------------------------------------------------------------------
-// Proximity and Action Key Checking
-//--------------------------------------------------------------------------
-static bool CheckSafehouseProximity(void* pSimObj, void* pTransformNode, float px, float py, float pz)
-{
-    if (!pSimObj || !pTransformNode) return false;
-
-    DWORD now = GetTickCount();
-
-    // Check interaction keys
-    bool isActionPressed = false;
-
-    // Keyboard: [E], [Enter], or [Space]
-    if ((GetAsyncKeyState('E') & 0x8000) != 0 ||
-        (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0 ||
-        (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0)
-    {
-        isActionPressed = true;
-    }
-
-    // Gamepad via XInput: [Y/Triangle], [A/Cross], or [X/Square]
-    if (!isActionPressed && g_pfnXInputGetState)
-    {
-        XINPUT_STATE xs = { 0 };
-        for (DWORD padIdx = 0; padIdx < 4; ++padIdx)
-        {
-            if (g_pfnXInputGetState(padIdx, &xs) == 0)
-            {
-                if (xs.Gamepad.wButtons & (XINPUT_GAMEPAD_Y | XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_B))
-                {
-                    isActionPressed = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    const SafehouseDoor& npDoor = g_Doors[0]; // North Point Safehouse
-
-    // Partition strictly by X coordinate:
-    // Outside the door landing: px >= 879.0f
-    // Inside the apartment: px < 878.0f
-    bool isInside = (px < 878.0f);
-
-    if (!isInside)
-    {
-        // -------------------------------------------------------------
-        // EXTERIOR: Check door entrance ONLY!
-        // -------------------------------------------------------------
-        float dx = px - npDoor.ext_x;
-        float dy = py - npDoor.ext_y;
-        float dz = fabsf(pz - npDoor.ext_z);
-        float dist = sqrtf(dx * dx + dy * dy);
-
-        if (dist <= npDoor.trigger_radius + 3.0f && dz <= 4.0f)
-        {
-            if (!isActionPressed && (now - g_lastProximityLogTime > 2500))
-            {
-                g_lastProximityLogTime = now;
-                Log("[PROXIMITY] En el rellano de '%s' (dist=%.2f m). Pulsa [E] o [Y] para ENTRAR al piso.",
-                    npDoor.name, dist);
-            }
-
-            if (isActionPressed && (dist <= npDoor.trigger_radius) && (now - g_lastTeleportTime > 1200))
-            {
-                g_lastTeleportTime = now;
-                Log("[DOOR ACTION] >>> Entrando al piso '%s' (dist=%.2f m)", npDoor.name, dist);
-                TeleportPlayer(pSimObj, pTransformNode, npDoor.int_x, npDoor.int_y, npDoor.int_z, npDoor.name, true);
-                return true;
-            }
-        }
-    }
-    else
-    {
-        // -------------------------------------------------------------
-        // INTERIOR: Inside North Point Apartment (Z ~ 26.25, X < 878)
-        // -------------------------------------------------------------
-
-        // 1. Check Door Exit (Interior door at X=877.50, Y=-101.90)
-        float dxExit = px - 877.50f;
-        float dyExit = py - (-101.90f);
-        float distExit = sqrtf(dxExit * dxExit + dyExit * dyExit);
-
-        if (distExit <= 2.2f && (now - g_lastTeleportTime > 1500))
-        {
-            if (!isActionPressed && (now - g_lastProximityLogTime > 2500))
-            {
-                g_lastProximityLogTime = now;
-                Log("[PROXIMITY] Junto a la puerta de salida del apartamento (dist=%.2f m). Pulsa [E] o [Y] para SALIR al rellano.", distExit);
-            }
-
-            if (isActionPressed && distExit <= 2.0f)
-            {
-                g_lastTeleportTime = now;
-                Log("[DOOR ACTION] >>> Saliendo del piso al rellano exterior (dist=%.2f m)", distExit);
-                TeleportPlayer(pSimObj, pTransformNode, npDoor.ext_x, npDoor.ext_y, npDoor.ext_z, npDoor.name, false);
-                return true;
-            }
-        }
-
-        // 2. Check Interior Fixtures (Toilet, Sink, Bed, Fridge, Wardrobe)
-        // Only if at least 1.5s have elapsed since door entry to prevent accidental trigger
-        if (now - g_lastTeleportTime > 1500)
-        {
-            for (int i = 0; i < NUM_FIXTURES; ++i)
-            {
-                const SafehouseFixture& f = g_Fixtures[i];
-                float dx = px - f.x;
-                float dy = py - f.y;
-                float dz = fabsf(pz - f.z);
-                float dist = sqrtf(dx * dx + dy * dy);
-
-                if (dist <= f.radius && dz <= 3.0f)
-                {
-                    if (!isActionPressed && (now - g_lastProximityLogTime > 2500))
-                    {
-                        g_lastProximityLogTime = now;
-                        Log("[INTERIOR POI] Cerca de '%s' (dist=%.2f m). Pulsa [E] o [Y] para: %s",
-                            f.name, dist, f.actionName);
-                    }
-
-                    if (isActionPressed && (now - g_lastFixtureActionTime > 2000))
-                    {
-                        TriggerFixtureAction(i, pSimObj);
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
     return false;
 }
 
-//--------------------------------------------------------------------------
-// Background Monitor Thread
-//--------------------------------------------------------------------------
-static DWORD WINAPI MonitorThread(LPVOID lpParam)
+static WORD PadButtonFromName(const char* n)
 {
-    Log("[MonitorThread] Hilo de monitorizacion nativa activo.");
-
-    FnGetLocalPlayer pGetLocalPlayer = (FnGetLocalPlayer)(g_base + 0x3978A0);
-    FnUpdateTransform pUpdateTransform = (FnUpdateTransform)(g_base + 0x1CA120);
-
-    while (g_bRunning)
-    {
-        Sleep(25);
-
-        DWORD now = GetTickCount();
-
-        // 1. Resolve local player
-        void* pSimObj = NULL;
-        __try
-        {
-            if (pGetLocalPlayer)
-            {
-                pSimObj = pGetLocalPlayer();
-            }
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-            pSimObj = NULL;
-        }
-
-        if (!pSimObj || (uintptr_t)pSimObj < 0x10000)
-        {
-            continue;
-        }
-
-        // 2. Resolve TransformNodeComponent (+0x58)
-        void* pTrans = NULL;
-        __try
-        {
-            pTrans = *(void**)((uintptr_t)pSimObj + 0x58);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-            pTrans = NULL;
-        }
-
-        if (!pTrans || (uintptr_t)pTrans < 0x10000)
-        {
-            continue;
-        }
-
-        __try
-        {
-            // Anti-Havok snap hold: maintain position across physics frames after teleport
-            if (now < g_teleportHoldUntil)
-            {
-                float* pWorld = (float*)((uintptr_t)pTrans + 0x80);
-                float* pLocal = (float*)((uintptr_t)pTrans + 0xC0);
-                pWorld[12] = g_holdX; pWorld[13] = g_holdY; pWorld[14] = g_holdZ;
-                pLocal[12] = g_holdX; pLocal[13] = g_holdY; pLocal[14] = g_holdZ;
-                *(int*)((uintptr_t)pTrans + 0x70) = 1;
-                if (pUpdateTransform) pUpdateTransform(pTrans);
-            }
-
-            float* pWorld = (float*)((uintptr_t)pTrans + 0x80);
-            float px = pWorld[12];
-            float py = pWorld[13];
-            float pz = pWorld[14];
-
-            // Periodic tracker (every 4s)
-            if (now - g_lastPeriodicLogTime > 4000)
-            {
-                float dMoved = sqrtf((px - g_lastPeriodicX)*(px - g_lastPeriodicX) + (py - g_lastPeriodicY)*(py - g_lastPeriodicY));
-                if (dMoved > 1.5f || (g_lastPeriodicX == 0.0f && (px != 0.0f || py != 0.0f)))
-                {
-                    g_lastPeriodicLogTime = now;
-                    g_lastPeriodicX = px;
-                    g_lastPeriodicY = py;
-                    g_lastPeriodicZ = pz;
-                    Log("[POS_TRACKER] Posicion actual: (X=%.2f, Y=%.2f, Z=%.2f) | %s",
-                        px, py, pz, (px < 878.0f) ? "DENTRO DEL PISO" : "FUERA EN EL RELLANO");
-                }
-            }
-
-            // Hotkey [F9]: Inspector
-            if ((GetAsyncKeyState(VK_F9) & 0x8000) != 0)
-            {
-                if (now - g_lastInspectorTime > 500)
-                {
-                    g_lastInspectorTime = now;
-                    MessageBeep(MB_ICONINFORMATION);
-                    Log("[F9 INSPECTOR] Posicion actual: X=%.2f, Y=%.2f, Z=%.2f (%s)",
-                        px, py, pz, (px < 878.0f) ? "DENTRO DEL PISO" : "FUERA");
-                    for (int i = 0; i < NUM_DOORS; ++i)
-                    {
-                        const SafehouseDoor& d = g_Doors[i];
-                        float distExt = sqrtf((px - d.ext_x)*(px - d.ext_x) + (py - d.ext_y)*(py - d.ext_y));
-                        float distInt = sqrtf((px - d.int_x)*(px - d.int_x) + (py - d.int_y)*(py - d.int_y));
-                        Log("   -> %s: Dist Ext=%.2f m, Dist Int=%.2f m", d.name, distExt, distInt);
-                    }
-                }
-            }
-
-            // Hotkey [F7]: Forzar teleport al interior de North Point
-            if ((GetAsyncKeyState(VK_F7) & 0x8000) != 0)
-            {
-                if (now - g_lastTeleportTime > 1000)
-                {
-                    g_lastTeleportTime = now;
-                    Log("[F7 HOTKEY] Forzando entrada al interior de North Point...");
-                    TeleportPlayer(pSimObj, pTrans, g_Doors[0].int_x, g_Doors[0].int_y, g_Doors[0].int_z, g_Doors[0].name, true);
-                }
-            }
-
-            // Hotkey [F8]: Forzar teleport al exterior (rellano) de North Point
-            if ((GetAsyncKeyState(VK_F8) & 0x8000) != 0)
-            {
-                if (now - g_lastTeleportTime > 1000)
-                {
-                    g_lastTeleportTime = now;
-                    Log("[F8 HOTKEY] Forzando salida al rellano de North Point...");
-                    TeleportPlayer(pSimObj, pTrans, g_Doors[0].ext_x, g_Doors[0].ext_y, g_Doors[0].ext_z, g_Doors[0].name, false);
-                }
-            }
-
-            // Natural button interaction check
-            CheckSafehouseProximity(pSimObj, pTrans, px, py, pz);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
-    }
-
+    static const struct { const char* name; WORD bit; } map[] = {
+        { "A", 0x1000 }, { "B", 0x2000 }, { "X", 0x4000 }, { "Y", 0x8000 },
+        { "UP", 0x0001 }, { "DOWN", 0x0002 }, { "LEFT", 0x0004 }, { "RIGHT", 0x0008 },
+        { "START", 0x0010 }, { "BACK", 0x0020 }, { "LS", 0x0040 }, { "RS", 0x0080 },
+        { "LB", 0x0100 }, { "RB", 0x0200 },
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); ++i)
+        if (_stricmp(n, map[i].name) == 0) return map[i].bit;
     return 0;
 }
 
-//--------------------------------------------------------------------------
-// Initialization Thread
-//--------------------------------------------------------------------------
-static DWORD WINAPI InitThread(LPVOID lpParam)
-{
-    Log("=================================================");
-    Log("[SafehouseHook v3.1] Inicializado en Triad Wars x64 (Changelist 541920)");
+static const uintptr_t RVA_FRAME            = 0x7A0570;   // per-frame fn, main thread
+static const uintptr_t RVA_LOCAL_PLAYER     = 0x23F25F8;  // SimObjectCharacter*
+static const uintptr_t RVA_PLACE_ON_GROUND  = 0x3B3390;
+static const uintptr_t RVA_QMALLOC          = 0x1BF580;
+static const uintptr_t RVA_TELEPORT_EVT_CTOR= 0x445290;
+static const uintptr_t RVA_DISPATCH_EVENT   = 0x1F0260;
+static const uintptr_t RVA_EVENT_DISPATCHER = 0x23F5870;
+static const uintptr_t RVA_TELEPORT_EVT_DESC= 0x229F128;
 
-    // Dynamically load XInput
-    HMODULE hXInput = LoadLibraryA("Xinput1_4.dll");
-    if (!hXInput) hXInput = LoadLibraryA("Xinput1_3.dll");
-    if (!hXInput) hXInput = LoadLibraryA("Xinput9_1_0.dll");
-    if (hXInput)
+// World streaming (UFG::SectionChooser / UFG::SectionLayout)
+static const uintptr_t RVA_QUEUE_SECTION_LOAD = 0x2415C0;  // bool QueueSectionLoad(u32 sectionIndex, int lod)
+static const uintptr_t RVA_SECTION_STATES     = 0x24A4138; // per-section streaming state array (stride 0xB8)
+static const uintptr_t RVA_SECTION_LAYOUT     = 0x24A41A8; // UFG::SectionLayout*
+static const uintptr_t RVA_STREAM_POV         = 0x24A4178; // viewer used by the chooser, position at +0x0C
+static const size_t    SECTION_STATE_STRIDE   = 0xB8;
+static const size_t    SECTION_ENTRY_STRIDE   = 0x30;      // UFG::Section: uid, flags(+4), vis(+6), name(+0x10)
+
+static const size_t OFF_SIMOBJ_NAME_UID   = 0x40;
+static const size_t OFF_SIMOBJ_TRANSFORM  = 0x58;
+static const size_t OFF_XFORM_WORLD       = 0x80;
+
+typedef bool  (__fastcall* FnPlaceOnGround)(float* out, const float* pos, float heightAboveGround, float castDistance);
+typedef void* (__fastcall* FnQMalloc)(size_t size, const char* name, uint64_t flags);
+typedef void* (__fastcall* FnTeleportEventCtor)(void* mem, const float* matrix, uint32_t simObjUID, uint32_t flags, void* desc, bool b);
+typedef void  (__fastcall* FnDispatchEvent)(void* dispatcher, void* evt);
+
+// Expected first bytes of each function, so that we never call into (or patch)
+// a different build of the game.
+struct Sig { uintptr_t rva; unsigned char bytes[12]; size_t len; };
+static const Sig g_sigs[] = {
+    { RVA_FRAME,             { 0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x48,0x83,0xEC,0x50,0x48 }, 12 },
+    { RVA_PLACE_ON_GROUND,   { 0x40,0x53,0x48,0x81,0xEC,0x30,0x01,0x00,0x00,0x0F,0x57,0xC0 }, 12 },
+    { RVA_QMALLOC,           { 0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48 }, 12 },
+    { RVA_TELEPORT_EVT_CTOR, { 0x48,0x89,0x4C,0x24,0x08,0x48,0x83,0xEC,0x18,0x48,0xC7,0x04 }, 12 },
+    { RVA_DISPATCH_EVENT,    { 0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x83,0xEC,0x20,0x33,0xC0 }, 12 },
+    { RVA_QUEUE_SECTION_LOAD,{ 0x48,0x8B,0xC4,0x57,0x41,0x54,0x41,0x56,0x48,0x81,0xEC,0xC0 }, 12 },
+};
+
+static bool VerifyBuild()
+{
+    for (size_t i = 0; i < sizeof(g_sigs) / sizeof(g_sigs[0]); ++i)
     {
-        g_pfnXInputGetState = (PFN_XInputGetState)GetProcAddress(hXInput, "XInputGetState");
-        Log("[SafehouseHook] XInput cargado con exito para compatibilidad mando DS4/Xbox.");
+        if (memcmp((void*)(g_base + g_sigs[i].rva), g_sigs[i].bytes, g_sigs[i].len) != 0)
+        {
+            Log("[init] ERROR: unexpected code at RVA 0x%IX - not TriadWars.exe 1.6.0.0, hook disabled.", g_sigs[i].rva);
+            return false;
+        }
     }
+    return true;
+}
+
+//--------------------------------------------------------------------------
+// Player access (main thread only)
+//--------------------------------------------------------------------------
+static void* GetPlayer()
+{
+    void* p = *(void**)(g_base + RVA_LOCAL_PLAYER);
+    return ((uintptr_t)p > 0x10000) ? p : NULL;
+}
+
+static float* GetWorldMatrix(void* pSimObj)
+{
+    void* xform = *(void**)((uintptr_t)pSimObj + OFF_SIMOBJ_TRANSFORM);
+    if ((uintptr_t)xform < 0x10000) return NULL;
+    return (float*)((uintptr_t)xform + OFF_XFORM_WORLD);
+}
+
+// Ground height under (x, y) near z. Returns false when there is no collision
+// there (e.g. the map section is not streamed in).
+static bool ProbeGround(float x, float y, float z, float* outZ)
+{
+    float in[4] = { x, y, z, 1.0f };
+    float out[4] = { 0, 0, 0, 0 };
+    bool hit = false;
+    __try
+    {
+        hit = ((FnPlaceOnGround)(g_base + RVA_PLACE_ON_GROUND))(out, in, 0.05f, 0.0f);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        Log("[probe] exception 0x%08X in PlaceOnGround", GetExceptionCode());
+        return false;
+    }
+    if (hit && outZ) *outZ = out[2];
+    return hit;
+}
+
+// Native teleport: same event the game's own TSActor::TeleportToTransform sends.
+static bool TeleportPlayer(float x, float y, float z, bool snapToGround, const char* why)
+{
+    void* pSimObj = GetPlayer();
+    float* world = pSimObj ? GetWorldMatrix(pSimObj) : NULL;
+    if (!world)
+    {
+        Log("[teleport] %s: no local player yet.", why);
+        return false;
+    }
+
+    __try
+    {
+        float m[16];
+        memcpy(m, world, sizeof(m));            // keep the current facing
+        float fromX = m[12], fromY = m[13], fromZ = m[14];
+
+        float groundZ = z;
+        bool hasGround = ProbeGround(x, y, z, &groundZ);
+        if (snapToGround && hasGround) z = groundZ;
+
+        m[12] = x; m[13] = y; m[14] = z; m[15] = 1.0f;
+
+        uint32_t uid = *(uint32_t*)((uintptr_t)pSimObj + OFF_SIMOBJ_NAME_UID);
+        void* desc = *(void**)(g_base + RVA_TELEPORT_EVT_DESC);
+
+        void* evt = ((FnQMalloc)(g_base + RVA_QMALLOC))(0x90, "TeleportEvent", 0);
+        if (!evt)
+        {
+            Log("[teleport] %s: event allocation failed.", why);
+            return false;
+        }
+        ((FnTeleportEventCtor)(g_base + RVA_TELEPORT_EVT_CTOR))(evt, m, uid, 0, desc, false);
+        ((FnDispatchEvent)(g_base + RVA_DISPATCH_EVENT))((void*)(g_base + RVA_EVENT_DISPATCHER), evt);
+
+        Log("[teleport] %s: (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f) uid=0x%08X ground=%s",
+            why, fromX, fromY, fromZ, x, y, z, uid, hasGround ? "yes" : "NO (section not loaded?)");
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        Log("[teleport] %s: exception 0x%08X", why, GetExceptionCode());
+        return false;
+    }
+}
+
+//--------------------------------------------------------------------------
+// World streaming diagnostics (main thread only)
+//--------------------------------------------------------------------------
+static uint32_t SectionCount()
+{
+    uint8_t* layout = *(uint8_t**)(g_base + RVA_SECTION_LAYOUT);
+    return ((uintptr_t)layout > 0x10000) ? *(uint32_t*)(layout + 0x58) : 0;
+}
+
+static uint8_t* SectionEntry(uint32_t idx)
+{
+    uint8_t* layout = *(uint8_t**)(g_base + RVA_SECTION_LAYOUT);
+    if ((uintptr_t)layout < 0x10000 || idx >= *(uint32_t*)(layout + 0x58)) return NULL;
+    int64_t off = *(int64_t*)(layout + 0x60);
+    if (!off) return NULL;
+    return layout + 0x60 + off + (size_t)idx * SECTION_ENTRY_STRIDE;
+}
+
+static uint8_t* SectionState(uint32_t idx)
+{
+    uint8_t* states = *(uint8_t**)(g_base + RVA_SECTION_STATES);
+    if ((uintptr_t)states < 0x10000 || idx >= SectionCount()) return NULL;
+    return states + (size_t)idx * SECTION_STATE_STRIDE;
+}
+
+static int FindSection(const char* name)
+{
+    uint32_t n = SectionCount();
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        uint8_t* e = SectionEntry(i);
+        if (e && _stricmp((const char*)e + 0x10, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static void LogSection(uint32_t idx, const char* tag)
+{
+    uint8_t* e = SectionEntry(idx);
+    uint8_t* s = SectionState(idx);
+    if (!e || !s) { Log("[sec] %s #%u: not available", tag, idx); return; }
+    Log("[sec] %s #%u %-20s flags=%04X  LOD state=%u/%u  STD state=%u/%u",
+        tag, idx, (const char*)e + 0x10, *(uint16_t*)(e + 4), s[0], s[2], s[1], s[3]);
+}
+
+static void LogStreamPov()
+{
+    uint8_t* pov = *(uint8_t**)(g_base + RVA_STREAM_POV);
+    if ((uintptr_t)pov < 0x10000) { Log("[sec] no streaming POV"); return; }
+    float* p = (float*)(pov + 0x0C);
+    Log("[sec] streaming POV at (%.2f, %.2f, %.2f), %u sections", p[0], p[1], p[2], SectionCount());
+}
+
+// Sections whose streaming state we follow frame by frame.
+static const char* g_watchNames[] = { "NP_SafeHouseHall", "NP_SafeHouse" };
+static int     g_watchIdx[2] = { -2, -2 };
+static uint8_t g_watchLast[2][4];
+
+static void WatchSections()
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        if (g_watchIdx[i] == -2)
+        {
+            if (!SectionCount()) return;
+            g_watchIdx[i] = FindSection(g_watchNames[i]);
+            memset(g_watchLast[i], 0xFF, 4);
+            Log("[sec] watching %s = section #%d", g_watchNames[i], g_watchIdx[i]);
+        }
+        if (g_watchIdx[i] < 0) continue;
+        uint8_t* s = SectionState((uint32_t)g_watchIdx[i]);
+        if (s && memcmp(s, g_watchLast[i], 4) != 0)
+        {
+            memcpy(g_watchLast[i], s, 4);
+            LogSection((uint32_t)g_watchIdx[i], "change");
+        }
+    }
+}
+
+//--------------------------------------------------------------------------
+// North Point safehouse door
+//--------------------------------------------------------------------------
+// From GameSD4.big: door object of NP_SafeHouseHall at (880.84, -101.94); the
+// apartment (section NP_SafeHouse) spans X 870..880, Y -103..-86 at Z 26.27.
+// The door wall is at X ~ 880, the landing is on the +X side.
+static const float DOOR_Y        = -101.90f;
+static const float DOOR_Z        = 26.27f;
+static const float DOOR_PLANE_X  = 880.10f;   // x < plane => inside the apartment
+static const float OUT_X         = 881.30f;   // standing spot on the landing
+static const float IN_X          = 878.90f;   // standing spot inside
+static const float TRIGGER_R     = 1.60f;     // metres around each standing spot
+static const float TRIGGER_DZ    = 1.50f;
+
+// Bounds of the apartment, used only to tell "inside" from "somewhere else".
+static bool InApartment(float x, float y, float z)
+{
+    return x > 869.0f && x < DOOR_PLANE_X && y > -104.5f && y < -85.0f && fabsf(z - DOOR_Z) < 3.0f;
+}
+
+static DWORD g_lastTeleportTick = 0;
+static bool  g_actionWasDown = true;     // require a fresh press
+static int   g_zone = 0;                 // 0 none, 1 landing, 2 inside door
+static int   g_followUps = 0;            // position reports still owed after a teleport
+static DWORD g_nextFollowUp = 0;
+
+static void AfterTeleport()
+{
+    g_lastTeleportTick = GetTickCount();
+    g_followUps = 6;
+    g_nextFollowUp = g_lastTeleportTick + 250;
+}
+
+static void DoorLogic(float px, float py, float pz, DWORD now)
+{
+    bool actionDown = (GetAsyncKeyState('E') & 0x8000) != 0 || PadYDown();
+    bool pressed = actionDown && !g_actionWasDown;
+    g_actionWasDown = actionDown;
+
+    int zone = 0;
+    if (fabsf(pz - DOOR_Z) <= TRIGGER_DZ)
+    {
+        float dy = py - DOOR_Y;
+        if (px >= DOOR_PLANE_X)
+        {
+            float dx = px - OUT_X;
+            if (dx * dx + dy * dy <= TRIGGER_R * TRIGGER_R) zone = 1;
+        }
+        else
+        {
+            float dx = px - IN_X;
+            if (dx * dx + dy * dy <= TRIGGER_R * TRIGGER_R) zone = 2;
+        }
+    }
+
+    if (zone != g_zone)
+    {
+        g_zone = zone;
+        if (zone == 1) { Log("[door] On the landing by the safehouse door - press E / pad Y to enter."); MessageBeep(MB_OK); }
+        if (zone == 2) { Log("[door] Inside by the safehouse door - press E / pad Y to leave."); MessageBeep(MB_OK); }
+    }
+
+    if (!pressed || zone == 0 || now - g_lastTeleportTick < 1500) return;
+
+    if (zone == 1)
+    {
+        if (TeleportPlayer(IN_X, DOOR_Y, DOOR_Z, true, "enter NP safehouse")) AfterTeleport();
+    }
+    else
+    {
+        if (TeleportPlayer(OUT_X, DOOR_Y, DOOR_Z, true, "leave NP safehouse")) AfterTeleport();
+    }
+}
+
+//--------------------------------------------------------------------------
+// Debug command file
+//--------------------------------------------------------------------------
+static void RunCommandFile()
+{
+    char path[MAX_PATH];
+    strcpy_s(path, g_dllDir);
+    strcat_s(path, "safehouse_cmd.txt");
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return;
+
+    char buf[2048];
+    size_t n = 0;
+    FILE* fp = NULL;
+    fopen_s(&fp, path, "r");
+    if (!fp) return;
+    n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    DeleteFileA(path);
+    buf[n] = '\0';
+
+    char* ctx = NULL;
+    for (char* line = strtok_s(buf, "\r\n", &ctx); line; line = strtok_s(NULL, "\r\n", &ctx))
+    {
+        float x = 0, y = 0, z = 0;
+        if (sscanf_s(line, "tpraw %f %f %f", &x, &y, &z) == 3)
+        {
+            if (TeleportPlayer(x, y, z, false, "cmd tpraw")) AfterTeleport();
+        }
+        else if (sscanf_s(line, "tp %f %f %f", &x, &y, &z) == 3)
+        {
+            if (TeleportPlayer(x, y, z, true, "cmd tp")) AfterTeleport();
+        }
+        else if (sscanf_s(line, "probe %f %f %f", &x, &y, &z) == 3)
+        {
+            float gz = 0;
+            if (ProbeGround(x, y, z, &gz)) Log("[cmd] probe (%.2f, %.2f, %.2f): ground at z=%.2f", x, y, z, gz);
+            else                           Log("[cmd] probe (%.2f, %.2f, %.2f): NO ground", x, y, z);
+        }
+        else if (strncmp(line, "pad ", 4) == 0)
+        {
+            // pad <button> [ms] : hold a pad button (A B X Y UP DOWN LEFT RIGHT START BACK LB RB LS RS)
+            char btn[16] = { 0 };
+            int ms = 150;
+            sscanf_s(line + 4, "%15s %d", btn, (unsigned)sizeof(btn), &ms);
+            WORD bit = PadButtonFromName(btn);
+            if (!bit || !g_gameXInputGetState) Log("[cmd] pad: unknown button '%s' or XInput not hooked", btn);
+            else
+            {
+                g_injectButtons = bit;
+                g_injectUntil = GetTickCount() + (DWORD)ms;
+                Log("[cmd] pad %s for %d ms", btn, ms);
+            }
+        }
+        else if (strncmp(line, "secs", 4) == 0)
+        {
+            // every section that is not fully unloaded, plus the interiors
+            // "secs" = streaming POV + interiors that are (being) loaded; "secs all" adds the cells
+            bool all = strstr(line, "all") != NULL;
+            LogStreamPov();
+            uint32_t n = SectionCount(), cellsStd = 0, cellsLod = 0;
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                uint8_t* e = SectionEntry(i);
+                uint8_t* s = SectionState(i);
+                if (!e || !s) continue;
+                bool interior = strncmp((const char*)e + 0x10, "Cell_", 5) != 0;
+                if (!interior) { if (s[1]) ++cellsStd; if (s[0]) ++cellsLod; }
+                if ((s[0] || s[1]) && (interior || all)) LogSection(i, interior ? "zone" : "cell");
+            }
+            Log("[sec] cells loaded: %u STD, %u LOD", cellsStd, cellsLod);
+        }
+        else if (sscanf_s(line, "qload %f %f", &x, &y) == 2)
+        {
+            // force a section load: qload <sectionIndex> <lod: 1=LOD 2=STD>
+            typedef bool (__fastcall* FnQueueSectionLoad)(uint32_t, int);
+            bool r = false;
+            __try { r = ((FnQueueSectionLoad)(g_base + RVA_QUEUE_SECTION_LOAD))((uint32_t)x, (int)y); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { Log("[cmd] qload: exception 0x%08X", GetExceptionCode()); }
+            Log("[cmd] qload %u lod %d -> %d", (uint32_t)x, (int)y, (int)r);
+            LogSection((uint32_t)x, "after qload");
+        }
+        else if (strncmp(line, "pos", 3) == 0)
+        {
+            void* p = GetPlayer();
+            float* w = p ? GetWorldMatrix(p) : NULL;
+            if (w) Log("[cmd] pos (%.2f, %.2f, %.2f)%s", w[12], w[13], w[14], InApartment(w[12], w[13], w[14]) ? " [in apartment]" : "");
+            else   Log("[cmd] pos: no local player");
+        }
+        else
+        {
+            Log("[cmd] unknown command: %s", line);
+        }
+    }
+}
+
+//--------------------------------------------------------------------------
+// Per-frame tick (main thread)
+//--------------------------------------------------------------------------
+static DWORD g_mainThreadId = 0;
+static DWORD g_lastCmdPoll = 0;
+static DWORD g_lastHotkey = 0;
+static DWORD g_lastTrack = 0;
+static float g_trackX = 0, g_trackY = 0;
+
+static void FrameTickImpl()
+{
+    DWORD now = GetTickCount();
+
+    if (!g_mainThreadId)
+    {
+        g_mainThreadId = GetCurrentThreadId();
+        Log("[frame] Hook running on the main thread (tid %u).", g_mainThreadId);
+        // Done here, not in DllMain: by now the loader has resolved the game's imports.
+        bool padHook = PatchImport("XINPUT9_1_0.dll", "XInputGetState", (void*)&HookedXInputGetState, (void**)&g_gameXInputGetState);
+        Log("[frame] XInputGetState import %s.", padHook ? "redirected (pad command available)" : "not found");
+    }
+
+    if (now - g_lastCmdPoll >= 200)
+    {
+        g_lastCmdPoll = now;
+        RunCommandFile();
+    }
+
+    void* pSimObj = GetPlayer();
+    float* w = pSimObj ? GetWorldMatrix(pSimObj) : NULL;
+    if (!w) return;
+
+    float px = w[12], py = w[13], pz = w[14];
+
+    WatchSections();
+
+    // Reports after a teleport: shows at a glance whether the player stayed put,
+    // got pushed back or is falling through an unloaded interior.
+    if (g_followUps > 0 && now >= g_nextFollowUp)
+    {
+        --g_followUps;
+        g_nextFollowUp = now + 500;
+        Log("[teleport]   +%4u ms: player at (%.2f, %.2f, %.2f)%s", now - g_lastTeleportTick, px, py, pz,
+            InApartment(px, py, pz) ? " [in apartment]" : "");
+    }
+
+    // Sparse position tracker (every 5 s while moving).
+    if (now - g_lastTrack > 5000)
+    {
+        float dx = px - g_trackX, dy = py - g_trackY;
+        if (dx * dx + dy * dy > 4.0f)
+        {
+            g_lastTrack = now; g_trackX = px; g_trackY = py;
+            Log("[pos] (%.2f, %.2f, %.2f)%s", px, py, pz, InApartment(px, py, pz) ? " [in apartment]" : "");
+        }
+    }
+
+    if (now - g_lastHotkey > 1000)
+    {
+        if (GetAsyncKeyState(VK_F7) & 0x8000)
+        {
+            g_lastHotkey = now;
+            if (TeleportPlayer(IN_X, DOOR_Y, DOOR_Z, true, "F7 into apartment")) AfterTeleport();
+        }
+        else if (GetAsyncKeyState(VK_F8) & 0x8000)
+        {
+            g_lastHotkey = now;
+            if (TeleportPlayer(OUT_X, DOOR_Y, DOOR_Z, true, "F8 to landing")) AfterTeleport();
+        }
+        else if (GetAsyncKeyState(VK_F9) & 0x8000)
+        {
+            g_lastHotkey = now;
+            float gHere = 0, gIn = 0, gOut = 0;
+            bool bHere = ProbeGround(px, py, pz, &gHere);
+            bool bIn = ProbeGround(IN_X, DOOR_Y, DOOR_Z, &gIn);
+            bool bOut = ProbeGround(OUT_X, DOOR_Y, DOOR_Z, &gOut);
+            Log("[F9] player (%.2f, %.2f, %.2f)%s | ground here: %s %.2f | apartment floor: %s %.2f | landing floor: %s %.2f",
+                px, py, pz, InApartment(px, py, pz) ? " [in apartment]" : "",
+                bHere ? "yes" : "NO", gHere, bIn ? "yes" : "NO", gIn, bOut ? "yes" : "NO", gOut);
+            MessageBeep(MB_ICONINFORMATION);
+        }
+    }
+
+    DoorLogic(px, py, pz, now);
+}
+
+static void __cdecl FrameTick()
+{
+    __try
+    {
+        FrameTickImpl();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        static DWORD lastReport = 0;
+        DWORD now = GetTickCount();
+        if (now - lastReport > 5000)
+        {
+            lastReport = now;
+            Log("[frame] exception 0x%08X swallowed in FrameTick", GetExceptionCode());
+        }
+    }
+}
+
+//--------------------------------------------------------------------------
+// Detour of the per-frame function
+//--------------------------------------------------------------------------
+// The first 20 bytes of the target are position independent:
+//   40 53            push rbx
+//   55 56 57         push rbp / rsi / rdi
+//   41 56            push r14
+//   48 83 EC 50      sub  rsp, 0x50
+//   48 C7 44 24 20 FE FF FF FF   mov qword [rsp+0x20], -2
+static const size_t STOLEN = 20;
+
+static bool InstallFrameHook()
+{
+    unsigned char* target = (unsigned char*)(g_base + RVA_FRAME);
+
+    unsigned char* stub = (unsigned char*)VirtualAlloc(NULL, 256, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!stub) return false;
+
+    size_t n = 0;
+    #define EMIT(...) { const unsigned char b[] = { __VA_ARGS__ }; memcpy(stub + n, b, sizeof(b)); n += sizeof(b); }
+    #define EMIT64(v) { uint64_t q = (uint64_t)(v); memcpy(stub + n, &q, 8); n += 8; }
+
+    // Preserve every argument register: the target takes its delta in xmm0.
+    EMIT(0x51, 0x52, 0x41, 0x50, 0x41, 0x51);              // push rcx, rdx, r8, r9
+    EMIT(0x48, 0x83, 0xEC, 0x68);                          // sub  rsp, 0x68   (stack now 16-aligned)
+    EMIT(0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20);              // movdqu [rsp+0x20], xmm0
+    EMIT(0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30);              // movdqu [rsp+0x30], xmm1
+    EMIT(0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40);              // movdqu [rsp+0x40], xmm2
+    EMIT(0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50);              // movdqu [rsp+0x50], xmm3
+    EMIT(0x48, 0xB8); EMIT64(&FrameTick);                  // mov  rax, FrameTick
+    EMIT(0xFF, 0xD0);                                      // call rax
+    EMIT(0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20);              // movdqu xmm0, [rsp+0x20]
+    EMIT(0xF3, 0x0F, 0x6F, 0x4C, 0x24, 0x30);              // movdqu xmm1, [rsp+0x30]
+    EMIT(0xF3, 0x0F, 0x6F, 0x54, 0x24, 0x40);              // movdqu xmm2, [rsp+0x40]
+    EMIT(0xF3, 0x0F, 0x6F, 0x5C, 0x24, 0x50);              // movdqu xmm3, [rsp+0x50]
+    EMIT(0x48, 0x83, 0xC4, 0x68);                          // add  rsp, 0x68
+    EMIT(0x41, 0x59, 0x41, 0x58, 0x5A, 0x59);              // pop  r9, r8, rdx, rcx
+    memcpy(stub + n, target, STOLEN); n += STOLEN;         // original prologue
+    EMIT(0xFF, 0x25, 0x00, 0x00, 0x00, 0x00);              // jmp  [rip+0]
+    EMIT64(target + STOLEN);
+    #undef EMIT
+    #undef EMIT64
+
+    unsigned char patch[STOLEN];
+    memset(patch, 0x90, sizeof(patch));
+    patch[0] = 0xFF; patch[1] = 0x25; patch[2] = patch[3] = patch[4] = patch[5] = 0x00;   // jmp [rip+0]
+    uint64_t stubAddr = (uint64_t)stub;
+    memcpy(patch + 6, &stubAddr, 8);
+
+    DWORD oldProt = 0;
+    if (!VirtualProtect(target, STOLEN, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+    memcpy(target, patch, STOLEN);
+    VirtualProtect(target, STOLEN, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, STOLEN);
+    return true;
+}
+
+//--------------------------------------------------------------------------
+// Entry point
+//--------------------------------------------------------------------------
+static void Init()
+{
+    ResolveDllDir();
+    Log("=================================================");
+    Log("[SafehouseHook v4.1] loaded");
 
     g_base = (uintptr_t)GetModuleHandleA(NULL);
-    if (!g_base)
+    if (!g_base) { Log("[init] ERROR: no module base."); return; }
+
+    char exe[MAX_PATH] = { 0 };
+    GetModuleFileNameA(NULL, exe, MAX_PATH);
+    const char* name = strrchr(exe, '\\');
+    name = name ? name + 1 : exe;
+    if (_stricmp(name, "TriadWars.exe") != 0)
     {
-        Log("[SafehouseHook] ERROR: No se pudo obtener base address de TriadWars.exe!");
-        return 0;
+        Log("[init] Host is %s, not TriadWars.exe - proxy only.", name);
+        return;
     }
-    Log("[SafehouseHook] TriadWars.exe base address = 0x%p", (void*)g_base);
 
-    // Launch background monitor thread
-    CreateThread(NULL, 0, MonitorThread, NULL, 0, NULL);
-    Log("[SafehouseHook] MonitorThread lanzado. Sistema Sleeping Dogs 100%% activo!");
-    Log("=================================================");
+    if (!VerifyBuild()) return;
 
-    return 0;
+    if (InstallFrameHook()) Log("[init] Frame hook installed at TriadWars.exe+0x%IX (base 0x%p).", RVA_FRAME, (void*)g_base);
+    else                    Log("[init] ERROR: could not install the frame hook.");
 }
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
@@ -697,11 +778,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
     if (dwReason == DLL_PROCESS_ATTACH)
     {
         DisableThreadLibraryCalls(hModule);
-        CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
-    }
-    else if (dwReason == DLL_PROCESS_DETACH)
-    {
-        g_bRunning = false;
+        // Runs before the game's main thread starts its loop; only kernel32
+        // calls are made here, so doing it under the loader lock is safe.
+        Init();
     }
     return TRUE;
 }
