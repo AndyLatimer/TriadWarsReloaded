@@ -62,6 +62,9 @@
 //                      The game checks for a pad only once at startup: without a
 //                      real controller, create beta\safehouse_virtualpad (empty
 //                      file) before launching so a virtual pad 0 is reported.
+//        stick X Y [ms] hold the virtual pad's left stick (-1..1, Y+ = forward):
+//                      walks the player in scripted tests (synthetic keyboard
+//                      input does not reach the game's movement)
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -171,6 +174,8 @@ static uintptr_t g_base = 0;
 static PFN_XInputGetState g_gameXInputGetState = NULL;
 static volatile WORD  g_injectButtons = 0;
 static volatile DWORD g_injectUntil = 0;
+static volatile SHORT g_stickX = 0, g_stickY = 0;   // left stick, "stick" command
+static volatile DWORD g_stickUntil = 0;
 static DWORD g_injectPacket = 0;
 static volatile LONG g_padPolls = 0, g_padPollsInjected = 0, g_capsPolls = 0;
 // Set by the first "pad" command: from then on pad 0 reports as connected even
@@ -195,6 +200,13 @@ static DWORD WINAPI HookedXInputGetState(DWORD idx, XINPUT_STATE_* st)
         st->Gamepad.wButtons |= g_injectButtons;
         st->dwPacketNumber += ++g_injectPacket;
         InterlockedIncrement(&g_padPollsInjected);
+    }
+    if ((int)(g_stickUntil - GetTickCount()) > 0)
+    {
+        if (r != 0) { memset(st, 0, sizeof(*st)); r = 0; }
+        st->Gamepad.lx = g_stickX;
+        st->Gamepad.ly = g_stickY;
+        st->dwPacketNumber += ++g_injectPacket;
     }
     return r;
 }
@@ -704,6 +716,21 @@ static void RunCommandFile()
                 Log("[cmd] pad %s for %d ms (pad 0 so far: %ld state reads, %ld injected, %ld capability checks)",
                     btn, ms, g_padPolls, g_padPollsInjected, g_capsPolls);
             }
+        }
+        else if (strncmp(line, "stick ", 6) == 0)
+        {
+            // stick X Y [ms] : hold the left stick of the virtual pad (-1..1 each; Y+ = forward)
+            float sx = 0, sy = 0;
+            int ms = 1000;
+            if (sscanf_s(line + 6, "%f %f %d", &sx, &sy, &ms) >= 2 && g_gameXInputGetState)
+            {
+                g_virtualPad = true;
+                g_stickX = (SHORT)(max(-1.0f, min(1.0f, sx)) * 32767.0f);
+                g_stickY = (SHORT)(max(-1.0f, min(1.0f, sy)) * 32767.0f);
+                g_stickUntil = GetTickCount() + (DWORD)ms;
+                Log("[cmd] stick (%.2f, %.2f) for %d ms", sx, sy, ms);
+            }
+            else Log("[cmd] usage: stick X Y [ms] (values -1..1)");
         }
         else if (strncmp(line, "secs", 4) == 0)
         {

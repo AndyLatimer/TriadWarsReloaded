@@ -79,8 +79,8 @@ En Sleeping Dogs, las casas son el refugio y centro de operaciones del jugador e
 | :--- | :--- | :--- | :--- | :--- |
 | **North Point** | North Point | Callejón junto al Night Market, estilo humilde | secciones `NP_SafeHouseHall` + `NP_SafeHouse` | `X: 880.1, Y: -101.9, Z: 26.27` (verificada) |
 | **Central** | Central | Apartamento moderno de lujo, vistas a rascacielos | `CT_SafeHouse_01`, portada desde Sleeping Dogs (carga y se pisa) | centro `(242, 904, 20)`; puerta sin medir |
-| **Aberdeen** | Aberdeen | Casa barco flotante tradicional con muelle | `AB_SafeHouse_02`, solo en Sleeping Dogs (sin portar) | centro `(-261, -768, 0)` |
-| **Kennedy Town** | Kennedy Town | Ático ultralujoso con terraza y jacuzzi | `KT_SafeHouse_01`, solo en Sleeping Dogs (sin portar) | centro `(-718, 781, 42)` |
+| **Aberdeen** | Aberdeen | Casa barco flotante tradicional con muelle | `AB_SafeHouse_02`, portada desde Sleeping Dogs (carga y se pisa) | centro `(-261, -768, 0)` |
+| **Kennedy Town** | Kennedy Town | Ático ultralujoso con terraza y jacuzzi | `KT_SafeHouse_01`, portada desde Sleeping Dogs (carga y se pisa) | centro `(-718, 781, 42)` |
 
 > [!WARNING]
 > Comprobado el 12/11/2026 en el `SectionLayout` del mundo (`Game.big`): Triad Wars solo trae interiores de North Point. Los pisos de Central, Aberdeen y Kennedy Town no tienen sección ni ficheros; los nombres `Interior_Safehouse*` del ejecutable son otra tabla (28 entradas `Interior_*` en la función `0x1400D1EA0`), no secciones de streaming. Las coordenadas que figuraban para ellos eran estimaciones. Sí están en los datos de Sleeping Dogs y se pueden portar: ver `PROJECT_CONTINUITY.md` §7.
@@ -195,7 +195,7 @@ Criterio: **FUNCIONA** = comprobado dentro del juego. **SIN VERIFICAR** = solo e
 | Componente | Estado | Qué hay realmente |
 | :--- | :---: | :--- |
 | **Piso franco de North Point** | **FUNCIONA (entrada/salida)** | Puerta con `E` / `Y` vía `dinput8.dll` v4.3, interior con geometría y colisión. Sin aviso en pantalla y sin interacciones de muebles. |
-| **Pisos de Central, Aberdeen y Kennedy Town** | **EN CURSO** | No vienen en la build 1.6.0.0; se portan desde Sleeping Dogs con `tools/WorldTools/build_districts.py` (archivo extra que monta el hook). El de Central ya carga y se pisa (llegando por teletransporte); los exteriores de esos distritos aún no tienen suelo. Ver `PROJECT_CONTINUITY.md` §7. |
+| **Pisos de Central, Aberdeen y Kennedy Town** | **EN CURSO** | No vienen en la build 1.6.0.0; se portan desde Sleeping Dogs con `tools/WorldTools/build_districts.py` (archivo extra que monta el hook). Con el archivo completo cargan los tres pisos y los exteriores de Central se recorren a pie; solo se llega por teletransporte (faltan las puertas). Ver `PROJECT_CONTINUITY.md` §7. |
 | **Dojo, Bam Bam y cocina del Golden Koi** | **FUNCIONA (entrada/salida)** | Puertas con `E` / `Y` en los dos sentidos (hook v4.2+). Los demás interiores de North Point (`NP_SweatShop`, `NP_Warehouse01`, `NP_ChopShop`...) siguen sin puerta. |
 | **Dojo (Sifu), clubes de pelea, karaoke, carreras, apuestas** | **SIN VERIFICAR** | Endpoints `game/dojo`, `game/fightclubs`, `game/karaoke`, `game/races` que el cliente no llama. |
 | **Coleccionables, minimapa, buffs, árboles de habilidades, trajes DLC** | **SIN VERIFICAR** | Banderas en `gameplaystate` (`Enable*Indicators`, `*Stage=5`, `*Buff_Activated`...). |

@@ -144,7 +144,7 @@ Receta de prueba automática: crear `beta\safehouse_virtualpad`, arrancar servid
 3. **Resto de interiores de North Point** (`NP_SweatShop`, `NP_Warehouse01`, `NP_ChopShop`...): existen como secciones; faltan sus puertas.
 4. **Punto de reaparición.** El cliente ignora `PlayerCheckpointLocation*` de `gameplaystate`: con `840.50, -320.20, 5.30` guardado en `state.json`, el jugador aparece en `(740.70, -577.66, 12.80)`. Además `840.5, -320.2` no es la puerta real. La "Opción A" (spawn directo en el interior vía `state.json`) queda descartada mientras no se encuentre qué decide el spawn.
 5. **Endpoints de Sleeping Dogs en `handlers.py`** (`game/dojo`, `game/fightclubs`, `game/karaoke`, `game/races`, `game/safehouses`): no están en la lista de endpoints del cliente ni aparecen en los logs del servidor; el juego no los llama.
-6. **Distritos de Sleeping Dogs:** ver 7.2.
+6. **Distritos de Sleeping Dogs:** ver 7.3.
 
 ---
 
@@ -175,7 +175,7 @@ Centros de los pisos francos en Sleeping Dogs: `CT_SafeHouse_01` `(242, 904, 20)
 **El piso franco de Central (`CT_SafeHouse_01`) carga en Triad Wars**: geometría, texturas, muebles, luces y colisión (el jugador camina por él). North Point y sus puertas siguen funcionando igual con la región nueva.
 
 Cómo se monta:
-* `tools/WorldTools/build_districts.py poc` genera `build/districts/TWDistricts.big/.bix` (~1 GB) con el `Region.perm.bin` de Sleeping Dogs, las 36 secciones que el piso necesita (HD y SD), las zonas `CT` y `CT_SH` y un `StateBlocks.perm.bin` fusionado. `build_districts.py all` empaqueta las 448 secciones (~6 GB, sin probar).
+* `tools/WorldTools/build_districts.py poc` genera `build/districts/TWDistricts.big/.bix` (~1 GB) con el `Region.perm.bin` de Sleeping Dogs, las 36 secciones que el piso necesita (HD y SD), las zonas `CT` y `CT_SH` y un `StateBlocks.perm.bin` fusionado. `build_districts.py all` empaqueta las 448 secciones y las 15 zonas que faltan (6,6 GB, 5438 ficheros, unos 4 minutos); es el que hay que usar (ver 7.2).
 * Para activarlo, enlazar o copiar los dos ficheros a `beta/` (`New-Item -ItemType HardLink ...`; si se reconstruye el archivo hay que rehacer el enlace). Sin ellos el hook no hace nada distinto.
 * El hook los monta en el primer fotograma con la función del propio motor (`TriadWars.exe+0x2377D0`). En ese momento `Game.bix` ya está montado y la región todavía no: el motor carga la región de Sleeping Dogs (710 secciones en lugar de 262). Cuando dos archivos tienen el mismo fichero, gana el montado después.
 
@@ -187,10 +187,20 @@ Comparación por tipo (mismas secciones de North Point en ambos juegos): Model, 
 
 Uids de tipo que usan las referencias de los materiales (parámetros de `0x38` bytes desde `+0x80`; recurso en `+0x28`, tipo en `+0x30`): StateBlock `0x4D04C7F2`, iTexture `0x8B43FABF`, iShader `0x8B5561A1`, AlphaState `0x12C800F2`, RasterState `0x3BC715E0`.
 
-### 7.2. Pendiente en los distritos
+### 7.2. Archivo completo (`all`): los tres distritos se recorren (12/11/2026)
 
-1. **Exteriores sin suelo.** Con el jugador en una calle de Central las celdas cargan en calidad completa, pero cae por debajo del mapa. Sospecha principal: el terreno (`Data\World\<w>\terrain\terrainnode_*`), que en Triad Wars solo cubre North Point; también comprobar si la colisión de las calles va en las celdas o en otro fichero.
-2. **Texturas sin resolver:** 327 de las 1411 que referencian los materiales del lote `poc` no están ni en sus secciones ni en sus zonas. Probablemente están en paquetes de texturas globales o de otras zonas de Sleeping Dogs. No cierran el juego, pero esos objetos se verán sin textura.
-3. **Secciones fuera del archivo.** La región de Sleeping Dogs declara 448 secciones nuevas; con `poc` solo van 36. Falta ver qué hace el motor al acercarse a una que no tiene ficheros (o empaquetar con `all`).
-4. **Minimapa, tráfico, peatones y misiones** fuera de North Point (hito 4).
-5. **Entrada al piso de Central:** puerta con teletransporte en `g_portals`, como en North Point, cuando los exteriores sean transitables.
+Con el archivo completo, probado en partida (sin cierres en toda la sesión):
+* **Exteriores de Central transitables.** El jugador camina por la calle, la acera y las escaleras del Central Hospital; la colisión de las celdas funciona. Las caídas bajo el mapa de la prueba `poc` se debían a que solo iban 36 secciones: el resto del distrito eran huecos.
+* **Muerte y reaparición** como en Sleeping Dogs: tras caer desde 80 m sale "YOU DIED" y el jugador reaparece en la puerta del Central Hospital (`-310.25, 1074.66, 10.60`).
+* **Los tres pisos francos cargan:** Central `(242, 904, 19.5)`, Kennedy Town (ático con acuario, `-717.6, 781.3, 38.8`) y Aberdeen (casa barco, `-261, -768, 1.2`), con muebles, colisión y minimapa de la zona.
+
+Para las pruebas: el teclado sintético (`game.ps1`) no mueve al personaje (las puertas sí responden porque el hook lee la `E` él mismo). Para andar por script está el comando `stick X Y [ms]`, que mueve el stick izquierdo del mando virtual.
+
+### 7.3. Pendiente en los distritos
+
+1. **Entradas a los pisos de Central, Kennedy Town y Aberdeen:** medir las puertas y añadirlas a `g_portals`, como en North Point. Hoy solo se llega por teletransporte.
+2. **15 texturas de la zona `HK`** que solo tiene Sleeping Dogs. La zona global `HK` de Triad Wars tiene casi todas las que usan los distritos, pero no esas 15. Para añadirlas habría que fusionar también el blob de datos de textura de `HK.temp.bin` (chunk `0x5E73CDD7`). Los objetos afectados se verán sin textura.
+3. **`Cell_449` se queda en LOD "cargando"** (estado 1) aunque sus ficheros están en el archivo. No ha tenido efectos visibles; revisar si alguna celda más se queda así.
+4. **SceneLayer (`0xE7F23AEE`) y SceneryGroup (`0x7480E00B`)** cambian de tamaño entre motores y se cargan sin convertir. No han dado problemas, pero si aparecen objetos mal colocados o cierres al recorrer el mapa, son los primeros sospechosos.
+5. **Minimapa, tráfico, peatones, tiendas y misiones** fuera de North Point (hito 4), y si el servidor y el sistema de territorios de Triad Wars aceptan al jugador en esos distritos.
+6. **Activación por defecto:** el archivo solo se monta si está en `beta/`. Falta decidir si `Setup-Project.bat` o el lanzador lo generan y lo copian.

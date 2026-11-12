@@ -22,6 +22,18 @@ def align(x, a=16):
     return (x + a - 1) & ~(a - 1)
 
 
+# Chunk type uid -> inventory name (from the "<Name>Inventory" registrations in TriadWars.exe).
+TYPE_NAMES = {
+    0xBD226A08: "CollisionMeshBundle", 0xA0B2CC13: "CollisionInstance", 0xE7F23AEE: "SceneLayer",
+    0x7480E00B: "SceneryGroup", 0x7480E00F: "LightGroup", 0x6DF963B3: "ModelData", 0xCDBFA090: "iTexture",
+    0x7A971479: "Buffer", 0xF5F8516F: "Material", 0xDD3C7B19: "NavMeshData", 0x5DEB3457: "CoverData",
+    0x2C81C14B: "Sidewalk", 0x89A7BDF7: "SectionEffects", 0xAEDF1081: "ImposterGroup",
+    0x9F34FF46: "UIMinimapTile", 0x982456DB: "BonePalette", 0x5C66C6BD: "RigInstance",
+    0xBDE53ECA: "ParkourContainer", 0xC31501A5: "ParkourInstance", 0xD53B5BAC: "ReflectionGroup",
+    0xAF015A94: "StateBlock", 0x00000000: "(padding)",
+}
+
+
 class ConvertError(Exception):
     pass
 
