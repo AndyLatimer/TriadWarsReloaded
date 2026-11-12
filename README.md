@@ -20,7 +20,7 @@ This repository provides the local server infrastructure, patches, input transla
   - C++ x64 `XINPUT9_1_0.dll` drop-in hook reading DirectInput/HID reports directly with deadzone calibration.
 - **Interior Doors & Sleeping Dogs Districts (`tools/SafehouseHook/`, `tools/WorldTools/`):**
   - `dinput8.dll` hook: press **E** / pad **Y** at a door to enter or leave the North Point safehouse, dojo, Golden Koi kitchen and Club Bam Bam.
-  - With a Sleeping Dogs: Definitive Edition install in `sleeping-dogs/`, Central, Kennedy Town and Aberdeen are ported into the game (6.6 GB extra archive, converted where the engines differ), including the Central and Kennedy Town safehouse doors. See `docs/PROJECT_CONTINUITY.md` §5-7.
+  - With a Sleeping Dogs: Definitive Edition install in `sleeping-dogs/`, Central, Kennedy Town and Aberdeen are ported into the game (7 GB extra archive, converted where the engines differ), including the Central and Kennedy Town safehouse doors. See `docs/PROJECT_CONTINUITY.md` §5-7.
 - **Engine Stability Patch (`server/LocalServer/LocalServer/tools/patch_exe.py`):**
   - Resolves spot-shadow pass null-pointer race condition crash (`TriadWars.exe+0x548a`).
 - **Official Spanish Localization:**

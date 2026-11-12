@@ -64,6 +64,28 @@ CONVERTERS = {
 }
 
 
+def renumber_section(buf, old, new):
+    """Point a section file's SceneryGroups (0x7480E00B) at another SectionLayout slot.
+
+    SceneryGroup +0xA8 holds (u16 section index, u16 vis index) of the section the file
+    belongs to, as numbered by the Region.perm.bin it was exported with. Triad Wars' own
+    North Point files carry Triad Wars' numbering; once Sleeping Dogs' region is loaded the
+    renderer looks that number up in the new layout and culls the section's geometry (the
+    walls and floors of the North Point interiors disappeared). Returns new bytes or None.
+    """
+    out = bytearray(buf)
+    old_b, new_b = struct.pack("<HH", *old), struct.pack("<HH", *new)
+    n = 0
+    for o, uid, csize, dsize, doff in iter_chunks(buf):
+        if uid == 0x7480E00B:
+            a = o + 16 + doff + 0xA8
+            if buf[a:a + 4] != old_b:
+                raise ConvertError("SceneryGroup at 0x%X: index %r, expected %r" % (o, buf[a:a + 4].hex(), old_b.hex()))
+            out[a:a + 4] = new_b
+            n += 1
+    return (bytes(out) if n and old != new else None), n
+
+
 def iter_chunks(buf):
     o = 0
     while o + 16 <= len(buf):

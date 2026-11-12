@@ -1,4 +1,4 @@
-// SafehouseHook v4.4 - dinput8.dll proxy for Triad Wars 1.6.0.0 (CL 541920, x64)
+// SafehouseHook v4.5 - dinput8.dll proxy for Triad Wars 1.6.0.0 (CL 541920, x64)
 //
 // Opens the doors of the Sleeping Dogs interiors that ship in Triad Wars (North
 // Point safehouse, dojo, Golden Koi kitchen, Club Bam Bam) and, with the ported
@@ -64,6 +64,7 @@
 //                      The game checks for a pad only once at startup: without a
 //                      real controller, create beta\safehouse_virtualpad (empty
 //                      file) before launching so a virtual pad 0 is reported.
+//        hint TEXT      show TEXT in the game's HUD hint box ("hint -" hides it)
 //        stick X Y [ms] hold the virtual pad's left stick (-1..1, Y+ = forward):
 //                      walks the player in scripted tests (synthetic keyboard
 //                      input does not reach the game's movement)
@@ -282,6 +283,14 @@ static const uintptr_t RVA_QUEUE_SECTION_LOAD = 0x2415C0;  // bool QueueSectionL
 static const uintptr_t RVA_SECTION_STATES     = 0x24A4138; // per-section streaming state array (stride 0xB8)
 static const uintptr_t RVA_SECTION_LAYOUT     = 0x24A41A8; // UFG::SectionLayout*
 static const uintptr_t RVA_STREAM_POV         = 0x24A4178; // viewer used by the chooser, position at +0x0C
+// HUD hint text (what SkookumScript HintText.show_hint_text / hide_hint_text do)
+static const uintptr_t RVA_INFOFLASHER_CTOR   = 0x64F270;  // InfoFlasherBase(this, const char* text, float duration, bool, float)
+static const uintptr_t RVA_HINTTEXT_VTABLE    = 0x1983768; // UFG::InfoFlasherHintText vftable
+static const uintptr_t RVA_HUD_FLASHER_MGR    = 0x2605AA8; // InfoFlasher manager* (UFG::UIHUD...)
+static const uintptr_t RVA_HUD_FLASHER_QUEUE  = 0x730BE0;  // Queue(mgr, qSymbol* queue, InfoFlasherBase*, qSymbol*)
+static const uintptr_t RVA_HUD_FLASHER_CLEAR  = 0x700F20;  // Clear(mgr, qSymbol* queue)
+static const uintptr_t RVA_SYM_HINT_QUEUE     = 0x25E0150; // qSymbol of the default hint queue
+static const uintptr_t RVA_SYM_HINT_ARG       = 0x23F0958; // second qSymbol passed by show_hint_text
 // BIG archive system
 static const uintptr_t RVA_MOUNT_BIG_INDEX    = 0x2377D0;  // bool Mount(const char* bixPath, bool debugNames); mounts sub-archives too
 static const uintptr_t RVA_FIND_BIG_INDEX     = 0x2368C0;  // BIGFileIndex* Find(const char* bixPath)
@@ -308,6 +317,9 @@ static const Sig g_sigs[] = {
     { RVA_TELEPORT_EVT_CTOR, { 0x48,0x89,0x4C,0x24,0x08,0x48,0x83,0xEC,0x18,0x48,0xC7,0x04 }, 12 },
     { RVA_DISPATCH_EVENT,    { 0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x83,0xEC,0x20,0x33,0xC0 }, 12 },
     { RVA_QUEUE_SECTION_LOAD,{ 0x48,0x8B,0xC4,0x57,0x41,0x54,0x41,0x56,0x48,0x81,0xEC,0xC0 }, 12 },
+    { RVA_INFOFLASHER_CTOR,  { 0x48,0x89,0x4C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40,0x48,0xC7 }, 12 },
+    { RVA_HUD_FLASHER_QUEUE, { 0x40,0x57,0x41,0x56,0x41,0x57,0x48,0x83,0xEC,0x30,0x48,0xC7 }, 12 },
+    { RVA_HUD_FLASHER_CLEAR, { 0x48,0x83,0xEC,0x38,0x48,0xC7,0x44,0x24,0x20,0xFE,0xFF,0xFF }, 12 },
     { RVA_MOUNT_BIG_INDEX,   { 0x88,0x54,0x24,0x10,0x55,0x56,0x57,0x48,0x81,0xEC,0xB0,0x00 }, 12 },
     { RVA_FIND_BIG_INDEX,    { 0x40,0x53,0x48,0x81,0xEC,0x80,0x00,0x00,0x00,0x48,0xC7,0x44 }, 12 },
 };
@@ -516,6 +528,7 @@ struct Portal
 {
     const char* name;      // short name used by the "goto" command
     const char* label;     // shown in the log
+    const char* title;     // shown in the on-screen hint (game language: Spanish)
     float ox, oy, oz;      // standing spot outside the door
     float ix, iy, iz;      // standing spot inside
     bool  districts;       // Sleeping Dogs district: only active with TWDistricts.bix mounted
@@ -526,17 +539,17 @@ struct Portal
 static bool g_districts = false;   // set when beta\TWDistricts.bix is mounted
 
 static const Portal g_portals[] = {
-    { "safehouse",  "North Point safehouse", 881.30f, -101.90f, 26.27f,   878.90f, -101.90f, 26.27f },
-    { "dojo",       "North Point dojo",      888.80f, -475.50f, 14.50f,   893.50f, -475.50f, 14.30f },
-    { "restaurant", "Golden Koi kitchen",    898.40f, -222.80f, 20.00f,   901.20f, -223.00f, 20.00f },
-    { "bambam",     "Club Bam Bam",          877.00f,   76.00f, 24.20f,   882.00f,   77.00f, 24.10f },
+    { "safehouse",  "North Point safehouse", "el piso franco de North Point", 881.30f, -101.90f, 26.27f,   878.90f, -101.90f, 26.27f },
+    { "dojo",       "North Point dojo",      "el dojo de North Point", 888.80f, -475.50f, 14.50f,   893.50f, -475.50f, 14.30f },
+    { "restaurant", "Golden Koi kitchen",    "la cocina del Golden Koi", 898.40f, -222.80f, 20.00f,   901.20f, -223.00f, 20.00f },
+    { "bambam",     "Club Bam Bam",          "el Club Bam Bam", 877.00f,   76.00f, 24.20f,   882.00f,   77.00f, 24.10f },
     // Ported from Sleeping Dogs (tools/WorldTools/build_districts.py all), measured in game (v4.4).
     // Central: sidewalk at the glass entrance of the apartment block <-> hallway behind door 1A
     // (the block's hall, stairs and mezzanine exist, but whether the glass doors let the player
     // through is untested). Kennedy Town: porch facing the garden gate <-> hall behind the
     // double wooden door. Aberdeen's houseboat has an open doorway and needs none.
-    { "central",    "Central safehouse",     228.94f,  937.08f, 16.12f,   234.00f,  911.80f, 19.60f, true, true, -45.0f, 90.0f },
-    { "kennedy",    "Kennedy Town safehouse",-700.30f,  795.30f, 38.24f,  -703.20f,  792.60f, 38.27f, true },
+    { "central",    "Central safehouse",     "el piso franco de Central", 228.94f,  937.08f, 16.12f,   234.00f,  911.80f, 19.60f, true, true, -45.0f, 90.0f },
+    { "kennedy",    "Kennedy Town safehouse", "el piso franco de Kennedy Town",-700.30f,  795.30f, 38.24f,  -703.20f,  792.60f, 38.27f, true },
 };
 static const int   PORTAL_COUNT = (int)(sizeof(g_portals) / sizeof(g_portals[0]));
 static const float TRIGGER_R    = 1.60f;     // metres around each standing spot
@@ -617,6 +630,50 @@ static bool GameHasFocus()
     return pid == GetCurrentProcessId();
 }
 
+//--------------------------------------------------------------------------
+// On-screen hint (main thread only): the game's own HUD hint box, created the
+// way the SkookumScript binding HintText.show_hint_text does it (0x5732A0).
+//--------------------------------------------------------------------------
+typedef void* (__fastcall* FnInfoFlasherCtor)(void* self, const char* text, float duration, bool b, float f);
+typedef void  (__fastcall* FnFlasherQueue)(void* mgr, uint32_t* queue, void* flasher, uint32_t* sym);
+typedef void  (__fastcall* FnFlasherClear)(void* mgr, uint32_t* queue);
+
+static bool g_hintShown = false;
+
+static void HideHint()
+{
+    if (!g_hintShown) return;
+    g_hintShown = false;
+    __try
+    {
+        void* mgr = *(void**)(g_base + RVA_HUD_FLASHER_MGR);
+        if ((uintptr_t)mgr < 0x10000) return;
+        uint32_t queue = *(uint32_t*)(g_base + RVA_SYM_HINT_QUEUE);
+        ((FnFlasherClear)(g_base + RVA_HUD_FLASHER_CLEAR))(mgr, &queue);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("[hint] exception 0x%08X hiding the hint", GetExceptionCode()); }
+}
+
+static bool ShowHint(const char* text, float seconds)
+{
+    HideHint();
+    __try
+    {
+        void* mgr = *(void**)(g_base + RVA_HUD_FLASHER_MGR);
+        if ((uintptr_t)mgr < 0x10000) { Log("[hint] HUD not ready"); return false; }
+        void* f = ((FnQMalloc)(g_base + RVA_QMALLOC))(0xB0, "InfoFlasher", 0);
+        if (!f) return false;
+        ((FnInfoFlasherCtor)(g_base + RVA_INFOFLASHER_CTOR))(f, text, seconds, false, 0.0f);
+        *(uintptr_t*)f = g_base + RVA_HINTTEXT_VTABLE;
+        uint32_t queue = *(uint32_t*)(g_base + RVA_SYM_HINT_QUEUE);
+        uint32_t sym = *(uint32_t*)(g_base + RVA_SYM_HINT_ARG);
+        ((FnFlasherQueue)(g_base + RVA_HUD_FLASHER_QUEUE))(mgr, &queue, f, &sym);
+        g_hintShown = true;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("[hint] exception 0x%08X showing the hint", GetExceptionCode()); return false; }
+}
+
 static void DoorLogic(float px, float py, float pz, DWORD now)
 {
     bool focus = GameHasFocus();
@@ -630,8 +687,20 @@ static void DoorLogic(float px, float py, float pz, DWORD now)
     if (zone != g_zone)
     {
         g_zone = zone;
-        if (zone > 0) { Log("[door] Outside the door of %s - press E / pad Y to enter.", g_portals[zone - 1].label); MessageBeep(MB_OK); }
-        if (zone < 0) { Log("[door] Inside the door of %s - press E / pad Y to leave.", g_portals[-zone - 1].label); MessageBeep(MB_OK); }
+        char hint[160];
+        if (zone > 0)
+        {
+            Log("[door] Outside the door of %s - press E / pad Y to enter.", g_portals[zone - 1].label);
+            sprintf_s(hint, "Pulsa E (Y en el mando) para entrar en %s", g_portals[zone - 1].title);
+            ShowHint(hint, 6.0f);
+        }
+        else if (zone < 0)
+        {
+            Log("[door] Inside the door of %s - press E / pad Y to leave.", g_portals[-zone - 1].label);
+            sprintf_s(hint, "Pulsa E (Y en el mando) para salir");
+            ShowHint(hint, 6.0f);
+        }
+        else HideHint();
     }
 
     if (!pressed || zone == 0 || now - g_lastTeleportTick < 1500) return;
@@ -731,6 +800,12 @@ static void RunCommandFile()
                 Log("[cmd] pad %s for %d ms (pad 0 so far: %ld state reads, %ld injected, %ld capability checks)",
                     btn, ms, g_padPolls, g_padPollsInjected, g_capsPolls);
             }
+        }
+        else if (strncmp(line, "hint ", 5) == 0)
+        {
+            // hint TEXT : show TEXT in the HUD hint box for 6 s ("hint -" hides it)
+            if (strcmp(line + 5, "-") == 0) { g_hintShown = true; HideHint(); Log("[cmd] hint hidden"); }
+            else Log("[cmd] hint \"%s\" -> %s", line + 5, ShowHint(line + 5, 6.0f) ? "shown" : "failed");
         }
         else if (strncmp(line, "stick ", 6) == 0)
         {
@@ -1092,7 +1167,7 @@ static void Init()
 {
     ResolveDllDir();
     Log("=================================================");
-    Log("[SafehouseHook v4.4] loaded");
+    Log("[SafehouseHook v4.5] loaded");
 
     g_base = (uintptr_t)GetModuleHandleA(NULL);
     if (!g_base) { Log("[init] ERROR: no module base."); return; }

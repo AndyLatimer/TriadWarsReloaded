@@ -78,7 +78,51 @@ def plan(mode):
     if converted:
         print("converted to the Triad Wars layout: " + ", ".join("%s x%d" % kv for kv in sorted(converted.items())))
     entries += merged_globals(tw, sd)
+    entries += renumbered_tw_sections(tw, sd)
     return secs, zones, entries, missing
+
+
+def layout_slots(game):
+    """{section name: (index, vis index)} from a game's SectionLayout (entries of 0x30 bytes)."""
+    import struct
+    buf = game.read(W.REGION)
+    for d, uid, cs in W.chunks(buf):
+        if uid == 0x3E50F7D5:
+            n = struct.unpack_from("<I", buf, d + 0x58)[0]
+            ps = d + 0x60 + struct.unpack_from("<q", buf, d + 0x60)[0]
+            return {buf[ps + i * 48 + 16:ps + i * 48 + 48].split(b"\0")[0].decode("latin1"):
+                    (i, struct.unpack_from("<H", buf, ps + i * 48 + 6)[0]) for i in range(n)}
+    raise ValueError("no SectionLayout in " + W.REGION)
+
+
+def renumbered_tw_sections(tw, sd):
+    """Triad Wars' own sections (North Point), renumbered for Sleeping Dogs' SectionLayout.
+
+    With Sleeping Dogs' region loaded, Triad Wars' section files still carry their old slot in
+    SceneryGroup +0xA8, so their geometry was culled (see sdconvert.renumber_section). The
+    archive overrides each of those files with a copy that points at the new slot.
+    """
+    tws, sds = layout_slots(tw), layout_slots(sd)
+    out, groups, missing = [], 0, []
+    for name, old in sorted(tws.items()):
+        new = sds.get(name)
+        if new is None:
+            missing.append(name)
+            continue
+        for res in RESOLUTIONS:
+            for p in W.section_files(name, res):
+                if not p.endswith(".perm.bin"):
+                    continue
+                buf = tw.read(p)
+                if buf is None:
+                    continue
+                data, n = sdconvert.renumber_section(buf, old, new)
+                if data is not None:
+                    out.append(bigpack.MemoryEntry(tw.entry(p).uid, data, p))
+                    groups += n
+    print("renumbered Triad Wars sections: %d files, %d SceneryGroups%s" % (
+        len(out), groups, ("; not in Sleeping Dogs' layout: " + ", ".join(missing)) if missing else ""))
+    return out
 
 
 # Global resource files that Sleeping Dogs' sections reference by uid. Triad Wars has its own

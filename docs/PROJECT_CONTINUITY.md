@@ -118,9 +118,11 @@ Todo lo de esta sección sale de los datos del juego (`Game.big`, `GameHD10.big`
 
 ---
 
-## 5. Estado del hook (`SafehouseHook` v4.4)
+## 5. Estado del hook (`SafehouseHook` v4.5)
 
 **Las puertas de cuatro interiores de North Point funcionan en los dos sentidos** (probado en juego libre con la tecla `E`, 12/11/2026): piso franco, Dojo, cocina del Golden Koi y Club Bam Bam. Los puntos están en `g_portals` (`dinput8.cpp`); el comando `goto <nombre> [in|out]` coloca al jugador en cada uno.
+
+Cambios de la v4.5: **aviso en pantalla** en las puertas. Al llegar a una sale en el recuadro de pistas del propio HUD "Pulsa E (Y en el mando) para entrar en <sitio>" (o "para salir"), y se oculta al alejarse. Se crea igual que lo hace el binding de SkookumScript `HintText.show_hint_text` (`+0x5732A0`): `InfoFlasherBase` (`+0x64F270`, 0xB0 bytes) con la vtable de `InfoFlasherHintText` (`+0x1983768`), encolado con `+0x730BE0` en el gestor `*(+0x2605AA8)` y la cola `*(+0x25E0150)`; `+0x700F20` la vacía. Comando de prueba: `hint TEXTO` (`hint -` la oculta).
 
 Cambios de la v4.3:
 * La tecla `E` (y `Y` del mando) solo cuenta con la ventana del juego en primer plano. Antes `GetAsyncKeyState` captaba una "e" escrita en otra ventana y abría la puerta sola (la "pulsación fantasma" del Dojo).
@@ -139,7 +141,7 @@ Receta de prueba automática: crear `beta\safehouse_virtualpad`, arrancar servid
 
 ## 6. Pendiente
 
-1. **Aviso en pantalla** en las puertas ("Pulsa E"). Ahora solo hay un pitido y una línea en el log.
+1. ~~Aviso en pantalla en las puertas~~: hecho en la v4.5.
 2. **Interacciones dentro del piso** (cama, armario, nevera...). En la v3 eran casi todas marcadores que solo escribían en el log; no hay nada funcional. Punto de partida: las 15 capas de objetos de `NP_SafeHouseXXX.perm.bin` (chunk `0xE7F23AEE`), que traen los objetos originales de Sleeping Dogs con sus posiciones reales.
 3. **Resto de interiores de North Point** (`NP_SweatShop`, `NP_Warehouse01`, `NP_ChopShop`...): existen como secciones; faltan sus puertas.
 4. **Punto de reaparición.** El cliente ignora `PlayerCheckpointLocation*` de `gameplaystate`: con `840.50, -320.20, 5.30` guardado en `state.json`, el jugador aparece en `(740.70, -577.66, 12.80)`. Además `840.5, -320.2` no es la puerta real. La "Opción A" (spawn directo en el interior vía `state.json`) queda descartada mientras no se encuentre qué decide el spawn.
@@ -182,6 +184,8 @@ Cómo se monta:
 Lo que hubo que convertir (`tools/WorldTools/sdconvert.py`), encontrado con el informe `[crash]` del hook:
 1. **`CollisionPackfile` (chunk `0xBD226A08`):** Triad Wars añadió un campo de 4 bytes en `+0x58` y el resto se desplaza (array en `+0x90` en vez de `+0x88`). Leído tal cual, el motor tomaba el tamaño como número de packfiles y caía en `+0xAC9B2`. Los packfiles de Havok son idénticos en ambos juegos (`hk_2013.2.0-r1`, mismas clases y firmas). Los ficheros convertidos se guardan sin comprimir; los cambios de tamaño son múltiplos de 128 bytes para no romper la alineación de los chunks siguientes.
 2. **StateBlocks que faltan:** 4 materiales de Central usan StateBlocks que Triad Wars no tiene (`ScrollU_*_TextureAnim`, `Signs-SB_*_SpecularLook`, `Hanging_F*_WindSettings`). El parámetro queda nulo y el render cae en `+0xB2D510` (`[r9+0x80]`). El archivo lleva `Data\Global\StateBlocks.perm.bin` = el de Triad Wars + los 36 que solo tiene Sleeping Dogs (mismo formato).
+
+3. **Numeración de secciones de North Point:** `SceneryGroup` (`0x7480E00B`) guarda en `+0xA8` el índice de su sección y su índice de visibilidad (dos `u16`) según la región con la que se exportó. Con la región de Sleeping Dogs, los ficheros de North Point de Triad Wars apuntaban a la sección equivocada y el render descartaba su geometría: los interiores de North Point se veían sin paredes ni suelo (solo muebles y colisión). El archivo lleva las 636 copias de esos ficheros con el índice de Sleeping Dogs (`sdconvert.renumber_section`, unos 400 MB). Las zonas no guardan índice.
 
 Comparación por tipo (mismas secciones de North Point en ambos juegos): Model, Texture, Buffer, Material, BonePalette, Light, Parkour, Imposter y Reflection tienen la misma disposición; las diferencias son de contenido. Cambian de tamaño en todos los casos **SceneLayer (`0xE7F23AEE`, 48-56 bytes más en Sleeping Dogs)** y quizá **SceneryGroup (`0x7480E00B`, campo `+0xA8`)**; ninguno ha dado problemas en el piso de Central, pero son los siguientes candidatos.
 

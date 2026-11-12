@@ -68,7 +68,7 @@ if not exist "%ROOT%sleeping-dogs\Game.bix" (
         echo       Sin el hook los distritos no se cargan.
     )
     if not exist "%ROOT%build\districts\TWDistricts.bix" (
-        echo       Generando build\districts\TWDistricts.big: 6,6 GB, unos 5 minutos...
+        echo       Generando build\districts\TWDistricts.big: 7 GB, unos 8 minutos...
         python "%ROOT%tools\WorldTools\build_districts.py" all
     )
     if exist "%ROOT%build\districts\TWDistricts.bix" (
