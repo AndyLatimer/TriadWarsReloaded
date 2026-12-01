@@ -1,4 +1,4 @@
-// SafehouseHook v4.5 - dinput8.dll proxy for Triad Wars 1.6.0.0 (CL 541920, x64)
+// SafehouseHook v4.6 - dinput8.dll proxy for Triad Wars 1.6.0.0 (CL 541920, x64)
 //
 // Opens the doors of the Sleeping Dogs interiors that ship in Triad Wars (North
 // Point safehouse, dojo, Golden Koi kitchen, Club Bam Bam) and, with the ported
@@ -68,6 +68,9 @@
 //        stick X Y [ms] hold the virtual pad's left stick (-1..1, Y+ = forward):
 //                      walks the player in scripted tests (synthetic keyboard
 //                      input does not reach the game's movement)
+//        sk CODE        compile and run SkookumScript CODE (v4.6); logs the result
+//        skfile NAME    run beta\sk\NAME.sk (multi-line SkookumScript)
+//        englog on|off  write every engine log message, not only Skookum ones
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -295,6 +298,15 @@ static const uintptr_t RVA_SYM_HINT_ARG       = 0x23F0958; // second qSymbol pas
 static const uintptr_t RVA_MOUNT_BIG_INDEX    = 0x2377D0;  // bool Mount(const char* bixPath, bool debugNames); mounts sub-archives too
 static const uintptr_t RVA_FIND_BIG_INDEX     = 0x2368C0;  // BIGFileIndex* Find(const char* bixPath)
 static const char*     EXTRA_ARCHIVE          = "TWDistricts.bix";  // tools/WorldTools/build_districts.py
+
+// SkookumScript at run time (v4.6). Found from the engine's own users of them:
+// the ActionTree track PerformScriptCommandTrack compiles its text with
+// GetScript and runs it with RunExternalCodeBlock (TriadWars.exe+0x327155).
+static const uintptr_t RVA_SK_GET_SCRIPT      = 0x5633E0;  // ScriptCache::Script* GetScript(code, className, fallbackClass, nodeName, u32* hash)
+static const uintptr_t RVA_SK_RUN_CODE        = 0x593D60;  // SkookumMgr::RunExternalCodeBlock(SSCode*, SSClass*, SSInstance* scope, bool* finished, SSInstance** result, void*)
+static const uintptr_t RVA_SK_GET_CLASS       = 0x12F0E0;  // SSBrain::get_class(const char*)
+static const uintptr_t RVA_SK_WORLD_INSTANCE  = 0x23E1A08; // SSInstance* the engine runs world coroutines on (class at +0x18)
+static const uintptr_t RVA_ENGINE_LOG         = 0x0DDBA0;  // printf-style log (channel, level, fmt, ...), compiled out to "mov [rsp+20h],r9; ret"
 static const size_t    SECTION_STATE_STRIDE   = 0xB8;
 static const size_t    SECTION_ENTRY_STRIDE   = 0x30;      // UFG::Section: uid, flags(+4), vis(+6), name(+0x10)
 
@@ -322,6 +334,10 @@ static const Sig g_sigs[] = {
     { RVA_HUD_FLASHER_CLEAR, { 0x48,0x83,0xEC,0x38,0x48,0xC7,0x44,0x24,0x20,0xFE,0xFF,0xFF }, 12 },
     { RVA_MOUNT_BIG_INDEX,   { 0x88,0x54,0x24,0x10,0x55,0x56,0x57,0x48,0x81,0xEC,0xB0,0x00 }, 12 },
     { RVA_FIND_BIG_INDEX,    { 0x40,0x53,0x48,0x81,0xEC,0x80,0x00,0x00,0x00,0x48,0xC7,0x44 }, 12 },
+    { RVA_SK_GET_SCRIPT,     { 0x48,0x8B,0xC4,0x55,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57 }, 12 },
+    { RVA_SK_RUN_CODE,       { 0x48,0x8B,0xC4,0x56,0x57,0x41,0x56,0x48,0x83,0xEC,0x60,0x48 }, 12 },
+    { RVA_SK_GET_CLASS,      { 0x48,0x83,0xEC,0x28,0x48,0x8B,0xD1,0x48,0x8D,0x4C,0x24,0x38 }, 12 },
+    { RVA_ENGINE_LOG,        { 0x4C,0x89,0x4C,0x24,0x20,0xC3,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC }, 12 },
 };
 
 static bool VerifyBuild()
@@ -674,6 +690,153 @@ static bool ShowHint(const char* text, float seconds)
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("[hint] exception 0x%08X showing the hint", GetExceptionCode()); return false; }
 }
 
+//--------------------------------------------------------------------------
+// SkookumScript console (v4.6)
+//--------------------------------------------------------------------------
+// "sk CODE" compiles CODE with the engine's script cache (the same path the
+// ActionTree uses for embedded script text) and runs it on the world instance,
+// on the simulation thread. The value of the last expression is logged.
+// "skfile NAME" runs beta\sk\NAME.sk (several lines). Durational code
+// (coroutines, waits) keeps running after the command returns.
+//
+// The engine's own log is compiled out; the hook replaces the empty function
+// with EngineLog so Skookum parse errors ("Skookum code in ... failed to
+// parse") and other engine messages reach safehouse_hook.log. Only messages
+// that mention Skookum, or every message while "englog on", are written.
+struct SkScript { uint8_t pad[0x28]; void* code; void* cls; };
+typedef SkScript* (__fastcall* FnSkGetScript)(const char* code, const char* className, const char* fallbackClass, const char* nodeName, uint32_t* hash);
+typedef void*     (__fastcall* FnSkRunCode)(void* code, void* cls, void* scope, bool* finished, void** result, void* unused);
+typedef void*     (__fastcall* FnSkGetClass)(const char* name);
+
+static volatile bool g_engLogAll = false;
+static volatile bool g_skRunning = false;
+static volatile LONG g_engLogLines = 0;
+
+static void __cdecl EngineLog(void* channel, int level, const char* fmt, ...)
+{
+    (void)channel;
+    if (!fmt) return;
+    if (!g_engLogAll && !g_skRunning && !strstr(fmt, "Skookum") && !strstr(fmt, "skookum")) return;
+    if (InterlockedIncrement(&g_engLogLines) > 20000) return;   // never flood the disk
+    char buf[1024];
+    buf[0] = 0;
+    __try
+    {
+        va_list args;
+        va_start(args, fmt);
+        _vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, args);
+        va_end(args);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { strncpy_s(buf, fmt, _TRUNCATE); }
+    size_t n = strlen(buf);
+    while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
+    Log("[eng %d] %s", level, buf);
+}
+
+static bool InstallEngineLog()
+{
+    unsigned char* target = (unsigned char*)(g_base + RVA_ENGINE_LOG);
+    unsigned char patch[14] = { 0xFF, 0x25, 0, 0, 0, 0 };   // jmp [rip+0] ; fits in the 6 bytes + 10 bytes of int3 padding
+    uint64_t dst = (uint64_t)&EngineLog;
+    memcpy(patch + 6, &dst, 8);
+    DWORD oldProt = 0;
+    if (!VirtualProtect(target, sizeof(patch), PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+    memcpy(target, patch, sizeof(patch));
+    VirtualProtect(target, sizeof(patch), oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, sizeof(patch));
+    return true;
+}
+
+static void* SkClass(const char* name)
+{
+    __try { return ((FnSkGetClass)(g_base + RVA_SK_GET_CLASS))(name); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+}
+
+// Class name that matches the world instance, found once by trying the usual names.
+static const char* g_skScopeClass = NULL;
+
+static void SkDescribeScope(void* world)
+{
+    void* cls = *(void**)((uint8_t*)world + 0x18);
+    static const char* names[] = { "World", "Master", "GameMaster", "Mind", "Object" };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+        if (SkClass(names[i]) == cls) { g_skScopeClass = names[i]; break; }
+    Log("[sk] world instance %p, class %p (%s)", world, cls, g_skScopeClass ? g_skScopeClass : "unknown name, compiling as Object");
+    if (!g_skScopeClass) g_skScopeClass = "Object";
+}
+
+static void SkLogResult(void* r)
+{
+    if ((uintptr_t)r < 0x10000) { Log("[sk] -> (no result)"); return; }
+    __try
+    {
+        void* cls = *(void**)((uint8_t*)r + 0x18);
+        uint8_t* data = (uint8_t*)r + 0x20;
+        if (cls == SkClass("String"))
+        {
+            const char* s = *(const char**)*(void**)data;   // AString -> AStringRef -> char*
+            Log("[sk] -> \"%s\"", s ? s : "");
+        }
+        else if (cls == SkClass("Integer")) Log("[sk] -> %d", *(int32_t*)data);
+        else if (cls == SkClass("Real"))    Log("[sk] -> %g", *(float*)data);
+        else if (cls == SkClass("Boolean")) Log("[sk] -> %s", *(uint8_t*)data ? "true" : "false");
+        else if (cls == SkClass("None"))    Log("[sk] -> nil");
+        else Log("[sk] -> instance %p of class %p (data %016llX %016llX)", r, cls,
+                 *(unsigned long long*)data, *(unsigned long long*)(data + 8));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("[sk] -> %p (unreadable)", r); }
+}
+
+static bool RunSkookum(const char* code, const char* label)
+{
+    void* world = *(void**)(g_base + RVA_SK_WORLD_INSTANCE);
+    if ((uintptr_t)world < 0x10000) { Log("[sk] SkookumScript not initialised yet."); return false; }
+    if (!g_skScopeClass) SkDescribeScope(world);
+
+    // The script cache wraps the text as "[TEXT\n]", but appends "()" (a call
+    // of a method named TEXT) when the text has no ')'. A trailing comment that
+    // contains one keeps any code as it is.
+    static char wrapped[64 * 1024 + 16];
+    sprintf_s(wrapped, "%s\n// )", code);
+
+    g_skRunning = true;
+    bool ok = false;
+    __try
+    {
+        SkScript* s = ((FnSkGetScript)(g_base + RVA_SK_GET_SCRIPT))(wrapped, g_skScopeClass, "Object", label, NULL);
+        if (!s || !s->code)
+            Log("[sk] %s: did not compile (see the [eng] line above).", label);
+        else
+        {
+            bool finished = false;
+            void* result = NULL;
+            void* pending = ((FnSkRunCode)(g_base + RVA_SK_RUN_CODE))(s->code, *(void**)((uint8_t*)world + 0x18), world, &finished, &result, NULL);
+            if (finished) SkLogResult(result);
+            else          Log("[sk] %s: running in the background (durational code, wrapper %p).", label, pending);
+            ok = true;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("[sk] %s: exception 0x%08X", label, GetExceptionCode()); }
+    g_skRunning = false;
+    return ok;
+}
+
+static void RunSkookumFile(const char* name)
+{
+    char path[MAX_PATH];
+    sprintf_s(path, "%ssk\\%s%s", g_dllDir, name, strchr(name, '.') ? "" : ".sk");
+    FILE* fp = NULL;
+    fopen_s(&fp, path, "rb");
+    if (!fp) { Log("[sk] skfile: cannot open %s", path); return; }
+    static char text[64 * 1024 - 16];
+    size_t n = fread(text, 1, sizeof(text) - 1, fp);
+    fclose(fp);
+    text[n] = 0;
+    Log("[sk] skfile %s (%u bytes)", path, (unsigned)n);
+    RunSkookum(text, name);
+}
+
 static void DoorLogic(float px, float py, float pz, DWORD now)
 {
     bool focus = GameHasFocus();
@@ -856,6 +1019,20 @@ static void RunCommandFile()
             float* w = p ? GetWorldMatrix(p) : NULL;
             if (w) Log("[cmd] pos (%.2f, %.2f, %.2f)%s", w[12], w[13], w[14], InApartment(w[12], w[13], w[14]) ? " [in apartment]" : "");
             else   Log("[cmd] pos: no local player");
+        }
+        else if (strncmp(line, "sk ", 3) == 0)
+        {
+            Log("[sk] %s", line + 3);
+            RunSkookum(line + 3, "console");
+        }
+        else if (strncmp(line, "skfile ", 7) == 0)
+        {
+            RunSkookumFile(line + 7);
+        }
+        else if (strncmp(line, "englog ", 7) == 0)
+        {
+            g_engLogAll = _stricmp(line + 7, "on") == 0;
+            Log("[cmd] engine log: %s", g_engLogAll ? "every message" : "Skookum messages only");
         }
         else
         {
@@ -1167,7 +1344,7 @@ static void Init()
 {
     ResolveDllDir();
     Log("=================================================");
-    Log("[SafehouseHook v4.5] loaded");
+    Log("[SafehouseHook v4.6] loaded");
 
     g_base = (uintptr_t)GetModuleHandleA(NULL);
     if (!g_base) { Log("[init] ERROR: no module base."); return; }
@@ -1185,6 +1362,9 @@ static void Init()
     if (!VerifyBuild()) return;
 
     AddVectoredExceptionHandler(1, CrashReporter);
+
+    if (InstallEngineLog()) Log("[init] Engine log redirected (Skookum messages; 'englog on' for all).");
+    else                    Log("[init] ERROR: could not redirect the engine log.");
 
     if (InstallFrameHook()) Log("[init] Frame hook installed at TriadWars.exe+0x%IX (base 0x%p).", RVA_FRAME, (void*)g_base);
     else                    Log("[init] ERROR: could not install the frame hook.");

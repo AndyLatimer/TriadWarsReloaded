@@ -42,3 +42,6 @@ server/LocalServer/LocalServer/state_backup_*.json
 server/LocalServer/LocalServer/__pycache__/
 server/LocalServer/LocalServer/tools/__pycache__/
 server/LocalServer/LocalServer/tools/re_cache.pkl
+
+# Name dictionary rebuilt from the game executables (tools/SkookumTools/skookum.py dict)
+tools/SkookumTools/*.pkl

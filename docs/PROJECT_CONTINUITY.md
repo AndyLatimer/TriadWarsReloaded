@@ -118,11 +118,13 @@ Todo lo de esta sección sale de los datos del juego (`Game.big`, `GameHD10.big`
 
 ---
 
-## 5. Estado del hook (`SafehouseHook` v4.5)
+## 5. Estado del hook (`SafehouseHook` v4.6)
 
 **Las puertas de cuatro interiores de North Point funcionan en los dos sentidos** (probado en juego libre con la tecla `E`, 12/11/2026): piso franco, Dojo, cocina del Golden Koi y Club Bam Bam. Los puntos están en `g_portals` (`dinput8.cpp`); el comando `goto <nombre> [in|out]` coloca al jugador en cada uno.
 
 Cambios de la v4.5: **aviso en pantalla** en las puertas. Al llegar a una sale en el recuadro de pistas del propio HUD "Pulsa E (Y en el mando) para entrar en <sitio>" (o "para salir"), y se oculta al alejarse. Se crea igual que lo hace el binding de SkookumScript `HintText.show_hint_text` (`+0x5732A0`): `InfoFlasherBase` (`+0x64F270`, 0xB0 bytes) con la vtable de `InfoFlasherHintText` (`+0x1983768`), encolado con `+0x730BE0` en el gestor `*(+0x2605AA8)` y la cola `*(+0x25E0150)`; `+0x700F20` la vacía. Comando de prueba: `hint TEXTO` (`hint -` la oculta).
+
+Cambios de la v4.6: consola SkookumScript (`sk`, `skfile`, `englog`) y registro del motor redirigido al log. Ver §8.3.
 
 Cambios de la v4.3:
 * La tecla `E` (y `Y` del mando) solo cuenta con la ventana del juego en primer plano. Antes `GetAsyncKeyState` captaba una "e" escrita en otra ventana y abría la puerta sola (la "pulsación fantasma" del Dojo).
@@ -140,6 +142,8 @@ Receta de prueba automática: crear `beta\safehouse_virtualpad`, arrancar servid
 ---
 
 ## 6. Pendiente
+
+> Plan actualizado (13/11/2026), con prioridad en terminar el mapa: [PLAN_MAPA_Y_ACTIVIDADES.md](PLAN_MAPA_Y_ACTIVIDADES.md).
 
 1. ~~Aviso en pantalla en las puertas~~: hecho en la v4.5.
 2. **Interacciones dentro del piso** (cama, armario, nevera...). En la v3 eran casi todas marcadores que solo escribían en el log; no hay nada funcional. Punto de partida: las 15 capas de objetos de `NP_SafeHouseXXX.perm.bin` (chunk `0xE7F23AEE`), que traen los objetos originales de Sleeping Dogs con sus posiciones reales.
@@ -187,7 +191,9 @@ Lo que hubo que convertir (`tools/WorldTools/sdconvert.py`), encontrado con el i
 
 3. **Numeración de secciones de North Point:** `SceneryGroup` (`0x7480E00B`) guarda en `+0xA8` el índice de su sección y su índice de visibilidad (dos `u16`) según la región con la que se exportó. Con la región de Sleeping Dogs, los ficheros de North Point de Triad Wars apuntaban a la sección equivocada y el render descartaba su geometría: los interiores de North Point se veían sin paredes ni suelo (solo muebles y colisión). El archivo lleva las 636 copias de esos ficheros con el índice de Sleeping Dogs (`sdconvert.renumber_section`, unos 400 MB). Las zonas no guardan índice.
 
-Comparación por tipo (mismas secciones de North Point en ambos juegos): Model, Texture, Buffer, Material, BonePalette, Light, Parkour, Imposter y Reflection tienen la misma disposición; las diferencias son de contenido. Cambian de tamaño en todos los casos **SceneLayer (`0xE7F23AEE`, 48-56 bytes más en Sleeping Dogs)** y quizá **SceneryGroup (`0x7480E00B`, campo `+0xA8`)**; ninguno ha dado problemas en el piso de Central, pero son los siguientes candidatos.
+4. **`SceneLayer` (chunk `0xE7F23AEE`, conversión añadida el 15/11/2026):** los objetos no cambian de formato; la diferencia de 48-56 bytes está en el property set de la propia capa (`default-schema-scenelayer`, `#A190063D`). Sleeping Dogs tiene 26 campos y una lista `Flow`; Triad Wars tiene 30, elimina `Flow` y añade `IsPersistent`, `ExcludeNavGen`, `LayerTurfName`, `LayerTurfIsSideEntrance` y `LayerActivatesForTrial`. `sdconvert.scene_layer` copia por uid los 25 campos comunes, remapea la máscara de valores por defecto, inicializa los cinco campos nuevos y conserva sin modificar la cola de objetos. `tools/WorldTools/scenelayer.py` vuelca nombre, arquetipo, propiedades y posición y contrasta capas comunes. Validación en memoria: las capas equivalentes reproducen exactamente el bloque de Triad Wars; `build_districts.py all --dry-run` convirtió 7.108 capas y 646 colisiones de las 448 secciones (6.074 entradas, 7.085 MB) sin errores. El 16/11/2026 se regeneró el archivo completo, se releyeron sus 6.074 entradas (`0 bad`) y se instaló mediante enlaces duros en `beta/`; el anterior se conserva en `build/districts-pre-scenelayer-20261116/`. Falta inspeccionarlo en partida.
+
+Comparación por tipo (mismas secciones de North Point en ambos juegos): Model, Texture, Buffer, Material, BonePalette, Light, Parkour, Imposter y Reflection tienen la misma disposición; las diferencias son de contenido. `SceneLayer` y el índice de `SceneryGroup` son las dos diferencias de disposición ya convertidas.
 
 Uids de tipo que usan las referencias de los materiales (parámetros de `0x38` bytes desde `+0x80`; recurso en `+0x28`, tipo en `+0x30`): StateBlock `0x4D04C7F2`, iTexture `0x8B43FABF`, iShader `0x8B5561A1`, AlphaState `0x12C800F2`, RasterState `0x3BC715E0`.
 
@@ -207,9 +213,76 @@ Para las pruebas: el teclado sintético (`game.ps1`) no mueve al personaje (las 
    * **Kennedy Town:** porche frente a la verja del jardín `(-700.30, 795.30, 38.24)` ↔ recibidor detrás de la puerta doble de madera `(-703.20, 792.60, 38.27)`.
    * **Aberdeen:** la casa barco tiene un vano abierto con escalones (hacia `-264, -765`) y no parece necesitar puerta; falta confirmarlo entrando a pie.
    * Estas puertas solo se activan si el hook ha montado `TWDistricts.bix`.
-2. **15 texturas de la zona `HK`** que solo tiene Sleeping Dogs. La zona global `HK` de Triad Wars tiene casi todas las que usan los distritos, pero no esas 15. Para añadirlas habría que fusionar también el blob de datos de textura de `HK.temp.bin` (chunk `0x5E73CDD7`). Los objetos afectados se verán sin textura.
-3. **`Cell_449` se queda en LOD "cargando"** (estado 1) aunque sus ficheros están en el archivo. No ha tenido efectos visibles; revisar si alguna celda más se queda así.
-4. **SceneLayer (`0xE7F23AEE`) y SceneryGroup (`0x7480E00B`)** cambian de tamaño entre motores y se cargan sin convertir. En SceneLayer la diferencia está en los componentes serializados de cada objeto: por ejemplo, la recogida de arma `NP_WeaponPickups_Cell_302` ocupa 48 bytes más en Sleeping Dogs, con bloques extra y otras banderas, y la cabecera apunta 0x30 más lejos. Convertirlo exige descifrar ese formato. Prueba de estabilidad: 30 teletransportes a celdas portadas al azar de los tres distritos, cargando el entorno en cada una, sin un solo cierre. Si aparecen objetos que faltan o están mal colocados, son los primeros sospechosos.
-5. **Minimapa, tráfico, peatones, tiendas y misiones** fuera de North Point (hito 4), y si el servidor y el sistema de territorios de Triad Wars aceptan al jugador en esos distritos.
-6. **Entradas fantasma en los menús.** Con el juego en segundo plano, el menú principal se abrió y navegó solo mientras se esperaba en Central (no se reprodujo en North Point en la misma prueba). Todo apunta a pulsaciones reales (teclado u otra ventana) que el juego recibe aunque no tenga el foco, como la "E" fantasma del Dojo; no parece cosa de los distritos.
-7. **Activación:** resuelto, la hace `Setup-Project.bat` (ver 7.1).
+2. **Fusión global de `HK` (resuelta el 16/11/2026):** `build_districts.merged_hk_section` conserva los recursos propios de Triad Wars y añade el inventario que solo existe en Sleeping Dogs: 690 recursos gráficos distintos (1.380 HD+SD), 442 texturas (884 HD+SD) y 556 `SceneLayer` (1.112 HD+SD). Para las texturas concatena el `HKSTD.temp.bin` completo de Sleeping Dogs al de Triad Wars y desplaza `iTexture.mImageDataPosition` por el tamaño exacto del prefijo; también incorpora el chunk permanente `TextureData` (`0x5E73CDD7`). Las capas globales no se filtran por los turfs porque sus cajas amplias (`Locations`, misiones, `SkyIrrad`, etc.) producirían falsos positivos. El inventario y todos los rangos de textura se validan durante la construcción.
+3. **`Cell_449` se queda en LOD `1/5`** aunque las demás celdas residentes llegan a `2/5`. El análisis estático descarta un fichero roto: Triad Wars ya trae huérfanos los seis archivos HD/SD de la celda aunque no figure en su `SectionLayout`; Sleeping Dogs la sitúa en el slot 49 / visibilidad 42, y los `SceneryGroup` ya guardan `49/42`. Después de convertir colisión y `SceneLayer`, el paquete reproduce byte por byte esos archivos de Triad Wars. Sus zonas `CT` y `CT_SH` también están incluidas. No ha tenido efectos visibles; queda probar junto a su centro `(-376.6, 1574.2, 45)` y forzar `qload 49 1` para determinar si `1/5` es una peculiaridad inocua del streamer.
+4. **Conversión de SceneLayer:** resuelta y validada contra las capas comunes (ver 7.1). El paquete actual, que ya incluye las fusiones local y global, pasó la verificación de sus 6.302 entradas con `0 bad`. Falta repetir en partida el recorrido de estabilidad.
+5. **Capas locales que faltan en North Point:** la fusión está implementada en `build_districts.merged_tw_sections`. Añade 423 capas distintas (846 HD+SD) y excluye 62 que tocan las cajas de los siete turfs o sus entradas laterales (124 HD+SD). `Turf00004` protege las capas de `Cell_302`, `306` y `307`; `HK` lo trata por separado `merged_hk_section`. El paquete completo actual ocupa 7.555.489.792 bytes, tiene 6.302 entradas, pasó la verificación con `0 bad` y está enlazado en `beta/`; el anterior está en `build/districts-pre-hk-merge-20261116/`. Falta probarlo en partida. Herramienta de inventario: `scenelayer.py missing|find|list|resources`.
+6. **Minimapa, tráfico, peatones, tiendas y misiones** fuera de North Point (hito 4), y si el servidor y el sistema de territorios de Triad Wars aceptan al jugador en esos distritos.
+7. **Entradas fantasma en los menús.** Con el juego en segundo plano, el menú principal se abrió y navegó solo mientras se esperaba en Central (no se reprodujo en North Point en la misma prueba). Todo apunta a pulsaciones reales (teclado u otra ventana) que el juego recibe aunque no tenga el foco, como la "E" fantasma del Dojo; no parece cosa de los distritos.
+8. **Activación:** resuelto, la hace `Setup-Project.bat` (ver 7.1).
+
+---
+
+## 8. Actividades secundarias de Sleeping Dogs: qué queda en Triad Wars (12/11/2026)
+
+Comparación de `Data\Scripts\Classes.skoo-bin` (SkookumScript compilado), de los ejecutables y de la sección global `HK` (`Data\World\Game\Section\<HD|SD>\HK\HKXXX.perm.bin`, capas de escena) de los dos juegos.
+
+### 8.1. Qué hay en cada juego
+
+| Actividad | Script en Triad Wars | Pantalla C++ en `TriadWars.exe` | Capas del mundo en Triad Wars |
+| :--- | :--- | :--- | :--- |
+| **Club de lucha** (favores `F_FC1..4`) | Sí: clase `FightClub` con `_process` (pide zona de combate, grupos de spawn, punto de inicio, dinero por ronda y triada) | No necesita | No: `F_FC*` solo están en el `HK` de Sleeping Dogs. Triad Wars tiene su capa propia `FightOperation` (+ `FightOperationGeometry` en `1264..1333, -1045..-952`) |
+| **Carreras callejeras** | Sí: `StreetRace` completo | No necesita | Sí: `R_NP_02..05`, `ProgressionTriggers_Races` |
+| **Karaoke** | No: `KaraokeMinigame` eliminado (queda solo el sonido ambiente del Bam Bam) | No: `KaraokeMinigame_REMOVED`, sin `UIHKScreenKaraokeMinigame` ni `karaokeminigame_texturepack` | La sala `BBC_KaraokeRoom_Sing` sigue en `NP_BamBamClub`; `KaraokeBBC` y `BBC_KaraokeRoom` solo en Sleeping Dogs |
+| **Peleas de gallos** | No | No: `CockFight_REMOVED` | Geometría del ring en `Cell_355`/`Cell_281`; capa `CockfightingNP` solo en Sleeping Dogs |
+| **Mahjong / dados** (`PokerDice`) | No | No: `PokerDiceMinigame_REMOVED` | `PokerDice1/2`, `GambleDen*` solo en Sleeping Dogs |
+| **Cámaras espía** (hackeo) | Parcial (`SpyCam`) | No: `HackingMinigame_REMOVED` | Solo en Sleeping Dogs |
+| **Masajes** | Sí (`Clinical/Hostess/Seedy Massage`) | — | `S_NP_Seedy_Massage01..04` solo en Sleeping Dogs |
+| **Vendedores de comida** | Sí | — | Puestos `NP_PorkbunVendor_*` en las celdas; capas `VE_Vendors_*` solo en Sleeping Dogs |
+| **Cajas fuertes, santuarios** | — | — | Quitados de las celdas de North Point de Triad Wars (`NP_Lockboxes_*`, `NP_HealthShrines_*`) |
+
+La sección `HK` de Triad Wars tiene 263 capas (3,6 MB); la de Sleeping Dogs, 667 (12 MB).
+
+El archivo original de Triad Wars sigue teniendo ese inventario reducido, pero el `TWDistricts.big` actual monta las 556 capas de Sleeping Dogs que le faltaban (en HD y SD), junto con sus texturas y recursos gráficos. Esto restaura en el mundo los objetos de `F_FC*`, karaoke, peleas de gallos, masajes, vendedores, misiones y demás capas; que una actividad sea jugable todavía depende de que sus scripts y pantallas existan en Triad Wars.
+
+### 8.2. Posiciones en North Point (caja envolvente de cada capa de Sleeping Dogs, `+0xA0`)
+
+| Capa | Centro |
+| :--- | :--- |
+| `KaraokeBBC` / `BBC_KaraokeRoom` (Club Bam Bam) | `(885.5, 81.9, 25.1)` |
+| `F_FC1_Ambience` (club de lucha de North Point) | `(900.1, -472.8, 16.2)`, área `867..934, -498..-447` |
+| `F_FC2_Ambience` | `(650.9, 505.7, 36.1)` |
+| `CockfightingNP` | `(878.3, -1103.9, 2.5)` |
+| `S_NP_Seedy_Massage01..04` | `(719,-110)`, `(845,-46)`, `(967,283)`, `(931,159)` |
+| `R_NP_01..10` (carreras) | por toda la zona este; `R_NP_02..05` también en Triad Wars |
+
+`F_FC3_Ambience` está en Kennedy Town `(-1096, 725)` y `F_FC4_Ambience` en `(-489, -67)`.
+
+### 8.3. Consola SkookumScript (hook v4.6, funciona en partida)
+
+`TriadWars.exe` conserva el compilador de SkookumScript, y el hook lo usa: `sk CODIGO` en `beta\safehouse_cmd.txt` (o `hc.sh "sk ..."`) compila y ejecuta el código en el hilo de simulación y escribe en el log el valor de la última expresión. `skfile NOMBRE` ejecuta `beta\sk\NOMBRE.sk` (varias líneas). Probado el 12/11/2026:
+
+```
+sk 1 + 2                                       -> 3
+sk c_player.get_pos().String()                 -> "(740.703, -577.665, 12.798)"
+sk HintText.show_hint_text("Consola lista")    -> el texto sale en el recuadro de avisos del HUD
+```
+
+Cómo funciona (direcciones verificadas; las usa el propio motor en la pista de ActionTree `PerformScriptCommandTrack`, `+0x327155`):
+* `+0x5633E0` `ScriptCache::GetScript(codigo, clase, clase_por_defecto, nodo, u32* hash)`: compila y guarda en caché; devuelve un registro con el `SSCode*` en `+0x28` y la clase en `+0x30`. Envuelve el texto como `[TEXTO]`, pero si el texto no tiene ningún `)` lo toma por un nombre de método y añade `()`: el hook añade siempre una línea `// )`.
+* `+0x593D60` `SkookumMgr::RunExternalCodeBlock(SSCode*, SSClass*, SSInstance* ámbito, bool* terminado, SSInstance** resultado, ...)`. Si el código es durativo (`_wait`, corrutinas) sigue corriendo después.
+* `*(+0x23E1A08)`: instancia `World` sobre la que el motor ejecuta sus corrutinas globales (clase en `+0x18`, datos en `+0x20`). Es el `this` de la consola: `c_player` es `World.c_player`.
+* `+0x12F0E0` `SSBrain::get_class(const char*)`.
+* `+0x0DDBA0`: el registro del motor (`canal, nivel, formato, ...`) está vacío en esta versión (`mov [rsp+20h],r9; ret`); el hook lo sustituye y escribe como `[eng N]` los mensajes que mencionan Skookum (o todos, con `englog on`). Ahí salen los errores de compilación.
+* `print`/`println` de Skookum están enlazados a una función vacía (`+0x2C9920`): para ver un valor, devolverlo como resultado.
+
+Las direcciones de `tools/SDK` son de otra versión de Sleeping Dogs (desplazadas dentro de cada función); no sirven para `TriadWars.exe`.
+
+### 8.4. Leer los scripts compilados (`tools/SkookumTools/skookum.py`)
+
+Los nombres del binario de scripts son hashes `qSymbol` (el mismo CRC-32 de `symhash.py`). `skookum.py dict` reconstruye 4.213 nombres a partir de los identificadores de los ejecutables y de los textos de los scripts; `sig`, `class`, `grep` y `near` decodifican firmas, miembros y el código que rodea un nombre. Ejemplos: `set_faction(Symbol)`, `get_pos() Vector3`, `set_combat_region(CombatRegion)`, `get_named(Symbol)` en `SpawnPoint`, `Marker`, `TriggerRegion` y `CombatRegion`.
+
+Lo que se ha visto del club de lucha:
+* La clase `FightClub` (39 miembros) trabaja sobre un `GameSlice` (`i_gameslice`), el objeto de misión/favor, y usa objetos del mapa por nombre: `F_FC1-CombatRegionFight`, `F_FC1-CombatRegionPrefight`, `F_FC1-Marker_PlayerStart`, `F_FC1-Marker_PlayerMoveTo`, `F_FC1-SpawnGroupWave01/02`, `F_FC1-Spawn-Audience`, `F_FC1-trigAreaLeaveAndFail` (nombres de la tabla de símbolos de Sleeping Dogs). Ni esos objetos (capa `F_FC1` de la sección `HK`) ni la definición del favor están en Triad Wars; sí los luchadores `EventCharacters-F_FC1_Character`..`F_FC4_Character`.
+* El tratamiento de fallos de `GameSlice` de Triad Wars sigue distinguiendo el tipo `FightClub` (`$GLOBAL_FIGHT_CLUB_FAILED`).
+* Plan: en vez de portar el favor (capa con otro formato + `GameSlice`), montar el club con un script propio lanzado desde la consola en la zona original de North Point (`867..934, -498..-447`): oleadas de luchadores hostiles, esperar a que caigan y pagar. Falta encontrar cómo generar un personaje en una posición sin punto de spawn del mapa: `spawn_object_at_xform(Transform, ...)` es el candidato, pero su firma tiene parámetros que el lector aún no decodifica.
